@@ -8,9 +8,10 @@ export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const authCookie = request.cookies.get("coach-auth");
 
-  // If authenticated user hits /auth, send them home
-  if (authCookie && pathname === "/auth") {
-    return NextResponse.redirect(new URL("/", request.url));
+  // Authenticated users skip the public homepage and /auth and go to the app.
+  // The (app) layout then routes athletes / users without a role where they belong.
+  if (authCookie && (pathname === "/auth" || pathname === "/")) {
+    return NextResponse.redirect(new URL("/dashboard", request.url));
   }
 
   return NextResponse.next();

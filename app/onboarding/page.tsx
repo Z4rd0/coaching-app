@@ -21,7 +21,7 @@ export default function OnboardingPage() {
     if (!user) {
       router.replace("/auth");
     } else if (role === "coach") {
-      router.replace("/");
+      router.replace("/dashboard");
     } else if (role === "athlete") {
       router.replace("/athlete/dashboard");
     }
@@ -45,7 +45,7 @@ export default function OnboardingPage() {
     try {
       await completeCoachOnboarding(name, specialization || undefined);
       document.cookie = "coach-auth=1; path=/; max-age=2592000";
-      router.replace("/");
+      router.replace("/dashboard");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Errore durante la creazione del profilo");
       setSubmitting(false);

@@ -26,7 +26,7 @@ export default function AuthPage() {
       const role = await signInWithGoogle();
       document.cookie = "coach-auth=1; path=/; max-age=2592000";
       router.replace(
-        role === "athlete" ? "/athlete/dashboard" : role === "coach" ? "/" : "/onboarding"
+        role === "athlete" ? "/athlete/dashboard" : role === "coach" ? "/dashboard" : "/onboarding"
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Errore di autenticazione";
@@ -51,7 +51,7 @@ export default function AuthPage() {
         await signUp(name.trim(), email, password);
       }
       document.cookie = "coach-auth=1; path=/; max-age=2592000";
-      router.replace("/");
+      router.replace("/dashboard");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Errore di autenticazione";
       if (msg.includes("user-not-found") || msg.includes("wrong-password") || msg.includes("invalid-credential")) {
