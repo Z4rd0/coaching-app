@@ -9,6 +9,7 @@ import {
   sessionToGarminWorkout,
   sportLooksLikeRunning,
   workoutFingerprint,
+  garminSyncState,
   type GarminRepeatStep,
   type GarminWorkoutStep,
 } from "@/lib/garmin-workout";
@@ -375,5 +376,19 @@ describe("workoutFingerprint", () => {
     expect(workoutFingerprint({ ...w, ownerId: 42 }, "2027-01-01")).toBe(f);
     expect(workoutFingerprint(w, "2027-01-02")).not.toBe(f);
     expect(workoutFingerprint({ ...w, workoutName: "x" }, "2027-01-01")).not.toBe(f);
+  });
+});
+
+describe("garminSyncState", () => {
+  const cur = { payloadFingerprint: "abc", date: "2027-01-05" };
+  it("tells not sent, incomplete, synced and outdated apart", () => {
+    expect(garminSyncState(null, cur)).toBe("not_sent");
+    expect(garminSyncState({ programId: "p", lockedAt: 1 }, cur)).toBe("not_sent");
+    expect(garminSyncState({ programId: "p", workoutId: 1 }, cur)).toBe("incomplete");
+    const rec = { programId: "p", workoutId: 1, scheduleId: 2, payloadFingerprint: "abc", date: "2027-01-05" };
+    expect(garminSyncState(rec, cur)).toBe("synced");
+    expect(garminSyncState(rec, { ...cur, date: "2027-01-06" })).toBe("outdated");
+    expect(garminSyncState(rec, { ...cur, payloadFingerprint: "zzz" })).toBe("outdated");
+    expect(garminSyncState(rec, null)).toBe("synced");
   });
 });

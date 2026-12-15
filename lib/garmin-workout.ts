@@ -501,3 +501,37 @@ export function workoutFingerprint(workout: GarminWorkout, date: string): string
   }
   return (h >>> 0).toString(16).padStart(8, "0");
 }
+
+// ─── Sync record ──────────────────────────────────────────────────────────────
+
+/** coaches/{c}/athletes/{a}/garminWorkouts/{sessionId} — written by the
+ *  server only. Ids are saved as soon as Garmin returns them, so a failure
+ *  between "create workout" and "schedule it" is resumed, never duplicated. */
+export interface GarminWorkoutSync {
+  programId: string;
+  workoutId?: number | null;
+  ownerId?: number | null;
+  scheduleId?: number | null;
+  /** Date the schedule was created for ("YYYY-MM-DD"). */
+  date?: string | null;
+  /** workoutFingerprint(workout, "") of the last payload Garmin accepted. */
+  payloadFingerprint?: string | null;
+  syncedAt?: number | null;
+  /** Set while a push/remove is in flight (unix ms), to refuse a double click. */
+  lockedAt?: number | null;
+}
+
+export type GarminSyncState = "not_sent" | "synced" | "outdated" | "incomplete";
+
+/** What the coach button shows, from the record and the current session. */
+export function garminSyncState(
+  record: GarminWorkoutSync | null | undefined,
+  current: { payloadFingerprint: string; date: string } | null
+): GarminSyncState {
+  if (!record?.workoutId) return "not_sent";
+  if (!record.scheduleId) return "incomplete";
+  if (!current) return "synced"; // can't compare (e.g. not convertible any more)
+  return record.payloadFingerprint === current.payloadFingerprint && record.date === current.date
+    ? "synced"
+    : "outdated";
+}
