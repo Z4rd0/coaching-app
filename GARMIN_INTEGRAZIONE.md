@@ -29,15 +29,45 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
 - UI: `components/GarminConnectCard.tsx` nella dashboard atleta.
 - Test: `lib/garmin.test.ts` (PKCE con vettore RFC 7636, state, auth URL, parsing token).
 
+## Fatto (branch `feat/garmin-workout-push`): invio sedute di corsa al calendario
+- `lib/garmin-workout.ts` (puro, testato): `sessionToGarminWorkout` converte una seduta in un
+  workout single-sport RUNNING, tutto o niente (elenca ogni problema, non invia nulla).
+  Mapping: ogni `EnduranceSegment` → i suoi `CardioInterval`; `reps > 1` → `WorkoutRepeatStep`
+  `REPEAT_UNTIL_STEPS_CMPLT` con [lavoro, recupero]; `distanceM` → DISTANCE, `durationSec` → TIME,
+  nessuno dei due → OPEN; `purpose` warmup/cooldown → WARMUP/COOLDOWN, lavoro ripetuto INTERVAL,
+  singolo ACTIVE, recupero RECOVERY (`stand` → REST); passo → `PACE` in m/s (passo singolo ±5 s/km,
+  low = più lento); FC → zona 1–5 o fascia bpm (singolo ±3); passo + FC → FC nella descrizione;
+  `RestSegment` → REST; `NoteSegment` → descrizione del workout; corsa continua senza step →
+  un unico step TIME da `durationMin`. Rifiuta forza/condizionamento, passi non /km, >100 step
+  (contando anche i blocchi ripetuta), sedute non di corsa (`program.sport` o passi in min/km).
+- `lib/garmin-training.ts`: client workout/schedule, `GarminApiError` (401/412/429/404) con
+  messaggi per il coach. `withGarminToken` su 401 forza un refresh e ritenta una volta.
+- `lib/garmin-sync.ts` + `POST|DELETE /api/garmin/workout`, `POST /api/garmin/workout/cleanup`,
+  `GET /api/garmin/athlete-status` (solo coach proprietario dell'atleta).
+- Record `coaches/{c}/athletes/{a}/garminWorkouts/{sessionId}`: `workoutId`, `ownerId`,
+  `scheduleId`, `date`, `payloadFingerprint`, `programId`, `syncedAt`, `lockedAt`. Leggibile dal
+  coach, scrivibile solo dal server (regola dedicata + esclusione dalla catch-all).
+  Gli id si salvano appena Garmin li restituisce: un errore a metà riprende senza duplicati.
+  Payload e data invariati → zero chiamate; cambia solo il workout → PUT workout; cambia solo la
+  data → PUT schedule; workout cancellato dall'atleta su Garmin (404) → ricreato.
+- 412 → messaggio "permesso revocato" e `WORKOUT_IMPORT` tolto dai permessi salvati.
+  429 → messaggio con `Retry-After`. Lock di 60 s contro il doppio clic.
+- UI: riga "Garmin" sotto ogni seduta di corsa nell'editor del programma atleta, solo se
+  l'atleta è collegato. Invia la versione salvata; con modifiche non salvate chiede di salvare.
+  Al salvataggio, le sedute eliminate che erano su Garmin vengono rimosse anche lì.
+- Fix collegato: duplicare/copiare una seduta non ne copia più l'`id`.
+
+### Da verificare con un account reale
+- Il nome del target passo: la doc elenca sia `SPEED` sia "PACE (as speed in m/s)"; usiamo
+  `PACE`. Se Garmin risponde 400, provare `SPEED` (costante in `buildTarget`).
+- Forma della risposta di `POST /training-api/schedule/` (non documentata): `readId` accetta
+  numero nudo, stringa o `{ scheduleId }`.
+- Programmi di gruppo: non gestiti (invio per singolo atleta).
+
 ## Da fare, in ordine
 1. Push + merge su main, `firebase deploy --only firestore:rules`, prova collegamento reale.
 2. API Configuration Tool (apis.garmin.com/tools): configurare i webhook di deregistrazione
    e permessi (il primo dominio passa una security review di 24–48 h).
-3. Training API: convertire una seduta di corsa (`Session.segments[]`) in workout Garmin,
-   `POST /workoutportal/workout/v2` + `POST /training-api/schedule/` con la data.
-   Andature come velocità in m/s. Limiti: 100 step per singolo sport; MULTI_SPORT 25 segmenti/250 step.
-   Salvare il mapping sessione ↔ workoutId/scheduleId per update/delete. Gestire 412 (permesso
-   WORKOUT_IMPORT revocato) e 429.
-4. Conversione completa dei segmenti (forza: serve il catalogo esercizi Garmin, Appendix B Excel).
-5. Activity API: webhook attività che salva subito il payload grezzo e risponde 200;
+3. Conversione completa dei segmenti (forza: serve il catalogo esercizi Garmin, Appendix B Excel).
+4. Activity API: webhook attività che salva subito il payload grezzo e risponde 200;
    elaborazione separata → log dell'atleta.
