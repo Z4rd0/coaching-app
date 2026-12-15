@@ -68,6 +68,63 @@ export async function getValidGarminAccessToken(uid: string): Promise<string | n
   return fresh.accessToken;
 }
 
+/** Refresh now, even if our clock says the access token is still valid —
+ *  for when Garmin answers 401 anyway (revoked or rotated elsewhere). */
+async function forceRefreshGarminToken(uid: string): Promise<string | null> {
+  const conn = await getGarminConnection(uid);
+  if (!conn || Date.now() >= conn.refreshExpiresAt) return null;
+  try {
+    const fresh = await refreshGarminToken(conn.refreshToken);
+    await tokenDocRef(uid).set(fresh, { merge: true });
+    return fresh.accessToken;
+  } catch (err) {
+    console.error("garmin forced refresh failed:", err);
+    return null;
+  }
+}
+
+/** Thrown when there's no usable token: the athlete must connect again. */
+export class GarminNotConnectedError extends Error {
+  constructor() {
+    super("Garmin not connected or refresh token expired");
+    this.name = "GarminNotConnectedError";
+  }
+}
+
+const isUnauthorized = (err: unknown) =>
+  !!err && typeof err === "object" && (err as { kind?: string }).kind === "unauthorized";
+
+/**
+ * Run Training/partner calls with a valid token. On a 401 the token is
+ * refreshed once and `fn` retried once; a second 401 propagates (the athlete
+ * has to reconnect). `fn` may run twice, so it must be safe to repeat — the
+ * caller re-reads its state rather than assuming the first attempt did nothing.
+ */
+export async function withGarminToken<T>(uid: string, fn: (token: string) => Promise<T>): Promise<T> {
+  const token = await getValidGarminAccessToken(uid);
+  if (!token) throw new GarminNotConnectedError();
+  try {
+    return await fn(token);
+  } catch (err) {
+    if (!isUnauthorized(err)) throw err;
+    const fresh = await forceRefreshGarminToken(uid);
+    if (!fresh) throw err;
+    return fn(fresh);
+  }
+}
+
+/** Mirror a 412 locally so the UI stops offering the action until the
+ *  permissions webhook (or a reconnect) says otherwise. */
+export async function dropGarminPermission(uid: string, permission: string): Promise<void> {
+  await tokenDocRef(uid).set(
+    {
+      permissions: FieldValue.arrayRemove(permission),
+      permissionsUpdatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
 export async function setGarminPermissionsByGarminUser(
   garminUserId: string,
   permissions: string[]
