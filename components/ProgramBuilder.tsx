@@ -37,6 +37,15 @@ function emptyHiitInterval(): HiitInterval {
 const inputCls = "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary";
 const selectCls = "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-1 focus:ring-primary";
 
+/** A copy is a NEW session: it must not keep the source's stable id, or two
+ *  sessions would share log references and Garmin sync records. The id is
+ *  assigned on save (serializeSessionForWrite). */
+function cloneAsNewSession(src: Session): Session {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { id: _id, ...rest } = JSON.parse(JSON.stringify(src)) as Session;
+  return rest;
+}
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <div><label className="block text-xs text-slate-400 mb-1">{label}</label>{children}</div>;
 }
@@ -104,7 +113,7 @@ export default function ProgramBuilder({ cycles, onChange }: Props) {
       ...c,
       weeks: c.weeks.map((w, i) => {
         if (i !== wi) return w;
-        const clone = JSON.parse(JSON.stringify(w.sessions[si])) as Session;
+        const clone = cloneAsNewSession(w.sessions[si]);
         return { ...w, sessions: [...w.sessions, clone] };
       }),
     }));
@@ -115,7 +124,7 @@ export default function ProgramBuilder({ cycles, onChange }: Props) {
     dstCi: number, dstWi: number
   ) => {
     update((prev) => {
-      const clone = JSON.parse(JSON.stringify(prev[srcCi].weeks[srcWi].sessions[srcSi])) as Session;
+      const clone = cloneAsNewSession(prev[srcCi].weeks[srcWi].sessions[srcSi]);
       return prev.map((c, ci) =>
         ci !== dstCi ? c : {
           ...c,
