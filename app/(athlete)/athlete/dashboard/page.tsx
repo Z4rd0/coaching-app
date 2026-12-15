@@ -19,6 +19,7 @@ import type { AthleteProgram, GroupProgram, WorkoutLog } from "@/types";
 import { SESSION_TYPE_LABELS, MOOD_LABELS } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import { sessionMeta } from "@/lib/sessionMeta";
+import GarminConnectCard from "@/components/GarminConnectCard";
 
 /** Link to the log form with one specific planned session pre-selected.
  *  Falls back to the bare form when the session can't be located. */
@@ -263,6 +264,9 @@ export default function AthleteDashboardPage() {
 
       {/* Strava connect */}
       <StravaConnectCard status={stravaStatus} onConnect={connectStrava} />
+
+      {/* Garmin connect */}
+      <GarminConnectCard />
 
       {/* Recent logs */}
       {recentLogs.length > 0 && (
