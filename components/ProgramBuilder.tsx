@@ -55,11 +55,13 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 interface Props {
   cycles: Cycle[];
   onChange: (cycles: Cycle[]) => void;
+  /** Optional row under each session's header (e.g. "Invia a Garmin"). */
+  renderSessionExtra?: (session: Session) => React.ReactNode;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export default function ProgramBuilder({ cycles, onChange }: Props) {
+export default function ProgramBuilder({ cycles, onChange, renderSessionExtra }: Props) {
   // Which session is expanded: "ci-wi-si" or null
   const [openKey, setOpenKey] = useState<string | null>(null);
   // Copy-to-week picker: stores source session coords while picker is open
@@ -318,6 +320,8 @@ export default function ProgramBuilder({ cycles, onChange }: Props) {
                             <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
                           </svg>
                         </div>
+
+                        {renderSessionExtra?.(session)}
 
                         {/* ── Copy-to-week picker ── */}
                         {copySource?.ci === ci && copySource?.wi === wi && copySource?.si === si && (

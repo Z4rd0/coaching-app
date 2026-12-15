@@ -98,6 +98,13 @@ async function assertCanImport(athleteUid: string): Promise<void> {
   }
 }
 
+function countSessions(program: AthleteProgram, sessionId: string): number {
+  let n = 0;
+  for (const c of program.cycles ?? [])
+    for (const w of c.weeks ?? []) for (const s of w.sessions ?? []) if (s.id === sessionId) n++;
+  return n;
+}
+
 export type PushResult =
   | { status: "unchanged"; workoutId: number; scheduleId: number; date: string }
   | { status: "created" | "updated"; workoutId: number; scheduleId: number; date: string };
@@ -116,6 +123,14 @@ export async function pushSessionToGarmin(
 
   const session = findSession(program, sessionId);
   if (!session) throw new GarminSyncError("not_found", "Seduta non trovata nel programma.");
+  // Sessions duplicated before ids were stripped on copy share an id: we
+  // couldn't tell which one the Garmin workout belongs to.
+  if (countSessions(program, sessionId) > 1) {
+    throw new GarminSyncError(
+      "not_convertible",
+      "Questa seduta ha lo stesso identificativo di un'altra (era stata duplicata): eliminala e ricreala, poi riprova."
+    );
+  }
 
   const date = sessionDateISO(program, sessionId);
   if (!date) {
