@@ -1,0 +1,379 @@
+import { describe, it, expect } from "vitest";
+import type { Cycle, EnduranceSegment, Segment, Session } from "@/types";
+import {
+  GARMIN_MAX_STEPS,
+  parseHeartRate,
+  parsePace,
+  paceToSpeed,
+  sessionDateISO,
+  sessionToGarminWorkout,
+  sportLooksLikeRunning,
+  workoutFingerprint,
+  type GarminRepeatStep,
+  type GarminWorkoutStep,
+} from "@/lib/garmin-workout";
+
+function session(segments: Segment[], extra: Partial<Session> = {}): Session {
+  return {
+    id: "s1",
+    dayOfWeek: 1,
+    type: "hybrid",
+    title: "Ripetute 1000",
+    exercises: [],
+    targetRPE: 7,
+    durationMin: 60,
+    notes: "",
+    segments,
+    ...extra,
+  };
+}
+
+function endurance(partial: Partial<EnduranceSegment>): EnduranceSegment {
+  return { id: "e", kind: "endurance", format: "intervals", steps: [], ...partial };
+}
+
+const RUN = { programSport: "Corsa" };
+
+function convert(s: Session, opts = RUN) {
+  const r = sessionToGarminWorkout(s, opts);
+  if (!r.ok) throw new Error(r.errors.join("\n"));
+  return r;
+}
+
+describe("parsePace", () => {
+  it("reads a single pace as a ±5 s/km band", () => {
+    expect(parsePace("4:00/km")).toEqual({ slowSec: 245, fastSec: 235 });
+    expect(parsePace("4:00 min/km")).toEqual({ slowSec: 245, fastSec: 235 });
+    expect(parsePace("4'00\"")).toEqual({ slowSec: 245, fastSec: 235 });
+  });
+
+  it("reads a range in either order", () => {
+    expect(parsePace("4:00-4:10/km")).toEqual({ slowSec: 250, fastSec: 240 });
+    expect(parsePace("4:10 – 4:00")).toEqual({ slowSec: 250, fastSec: 240 });
+  });
+
+  it("rejects other units and garbage", () => {
+    expect(parsePace("1:45/100m")).toBeNull();
+    expect(parsePace("7:00/mi")).toBeNull();
+    expect(parsePace("ritmo maratona")).toBeNull();
+    expect(parsePace("4:75/km")).toBeNull();
+  });
+
+  it("converts to m/s", () => {
+    expect(paceToSpeed(240)).toBeCloseTo(4.1667, 4);
+  });
+});
+
+describe("parseHeartRate", () => {
+  it("reads zones, ranges and single values", () => {
+    expect(parseHeartRate("Z4")).toEqual({ zone: 4 });
+    expect(parseHeartRate("zona 2")).toEqual({ zone: 2 });
+    expect(parseHeartRate("170-165")).toEqual({ low: 165, high: 170 });
+    expect(parseHeartRate("150 bpm")).toEqual({ low: 147, high: 153 });
+  });
+
+  it("rejects the rest", () => {
+    expect(parseHeartRate("Z6")).toBeNull();
+    expect(parseHeartRate("soglia")).toBeNull();
+    expect(parseHeartRate("20-30")).toBeNull();
+  });
+});
+
+describe("sportLooksLikeRunning", () => {
+  it("recognises common running labels", () => {
+    for (const s of ["Corsa", "running", "Trail running", "Maratona"]) {
+      expect(sportLooksLikeRunning(s)).toBe(true);
+    }
+    for (const s of ["Ciclismo", "Nuoto", "Generico", "CrossFit", undefined]) {
+      expect(sportLooksLikeRunning(s)).toBe(false);
+    }
+  });
+});
+
+describe("sessionToGarminWorkout", () => {
+  it("maps warmup, repeats with recovery and cooldown", () => {
+    const r = convert(
+      session([
+        endurance({
+          id: "w",
+          purpose: "warmup",
+          steps: [{ reps: 1, work: { durationSec: 900, targetHR: "Z2" } }],
+        }),
+        endurance({
+          id: "m",
+          title: "Serie",
+          steps: [
+            {
+              reps: 5,
+              work: { distanceM: 1000, targetPace: "4:00/km" },
+              recovery: { durationSec: 120, kind: "jog" },
+            },
+          ],
+        }),
+        endurance({
+          id: "c",
+          purpose: "cooldown",
+          steps: [{ reps: 1, work: { distanceM: 2000 } }],
+        }),
+      ])
+    );
+    const steps = r.workout.segments[0].steps;
+    expect(r.workout.sport).toBe("RUNNING");
+    expect(r.workout.segments[0].sport).toBe("RUNNING");
+    expect(r.workout.workoutName).toBe("Ripetute 1000");
+    expect(r.workout.workoutProvider).toBe("Coaching App");
+    expect(steps).toHaveLength(3);
+
+    const warm = steps[0] as GarminWorkoutStep;
+    expect(warm).toMatchObject({
+      type: "WorkoutStep",
+      stepOrder: 1,
+      intensity: "WARMUP",
+      durationType: "TIME",
+      durationValue: 900,
+      targetType: "HEART_RATE",
+      targetValue: 2,
+    });
+
+    const rep = steps[1] as GarminRepeatStep;
+    expect(rep).toMatchObject({
+      type: "WorkoutRepeatStep",
+      stepOrder: 2,
+      repeatType: "REPEAT_UNTIL_STEPS_CMPLT",
+      repeatValue: 5,
+    });
+    expect(rep.steps[0]).toMatchObject({
+      stepOrder: 3,
+      intensity: "INTERVAL",
+      durationType: "DISTANCE",
+      durationValue: 1000,
+      durationValueType: "METER",
+      targetType: "PACE",
+      targetValueLow: 4.082, // 4:05/km — the slower end
+      targetValueHigh: 4.255, // 3:55/km
+      description: "Serie",
+    });
+    expect(rep.steps[1]).toMatchObject({
+      stepOrder: 4,
+      intensity: "RECOVERY",
+      durationType: "TIME",
+      durationValue: 120,
+      targetType: "OPEN",
+      description: "Corsa lenta",
+    });
+
+    expect(steps[2]).toMatchObject({ stepOrder: 5, intensity: "COOLDOWN", durationValue: 2000 });
+    expect(r.stepCount).toBe(5);
+  });
+
+  it("keeps a single rep flat, with recovery after it", () => {
+    const r = convert(
+      session([
+        endurance({
+          steps: [
+            {
+              reps: 1,
+              work: { durationSec: 1200, targetPace: "4:30-4:40/km" },
+              recovery: { durationSec: 60, kind: "stand" },
+            },
+          ],
+        }),
+      ])
+    );
+    const steps = r.workout.segments[0].steps as GarminWorkoutStep[];
+    expect(steps.map((s) => s.type)).toEqual(["WorkoutStep", "WorkoutStep"]);
+    expect(steps[0].intensity).toBe("ACTIVE");
+    expect(steps[1].intensity).toBe("REST");
+  });
+
+  it("uses OPEN when neither distance nor time is set, and notes the time when both are", () => {
+    const r = convert(
+      session([
+        endurance({
+          steps: [
+            { reps: 1, work: {} },
+            { reps: 1, work: { distanceM: 400, durationSec: 90 } },
+          ],
+        }),
+      ])
+    );
+    const [open, both] = r.workout.segments[0].steps as GarminWorkoutStep[];
+    expect(open).toMatchObject({ durationType: "OPEN", durationValue: null });
+    expect(both).toMatchObject({ durationType: "DISTANCE", durationValue: 400 });
+    expect(both.description).toContain("circa 1'30\"");
+  });
+
+  it("keeps pace as target and moves HR to the description when both are set", () => {
+    const r = convert(
+      session([endurance({ steps: [{ reps: 1, work: { durationSec: 600, targetPace: "5:00", targetHR: "Z3" } }] })])
+    );
+    const s = r.workout.segments[0].steps[0] as GarminWorkoutStep;
+    expect(s.targetType).toBe("PACE");
+    expect(s.description).toBe("FC Z3");
+  });
+
+  it("maps HR bpm ranges", () => {
+    const r = convert(
+      session([endurance({ steps: [{ reps: 1, work: { durationSec: 600, targetHR: "150-160" } }] })])
+    );
+    expect(r.workout.segments[0].steps[0]).toMatchObject({
+      targetType: "HEART_RATE",
+      targetValue: null,
+      targetValueLow: 150,
+      targetValueHigh: 160,
+    });
+  });
+
+  it("turns rest segments into REST steps and note segments into the description", () => {
+    const r = convert(
+      session(
+        [
+          { id: "n", kind: "note", notes: "Terreno pianeggiante" },
+          endurance({ steps: [{ reps: 1, work: { distanceM: 3000 } }] }),
+          { id: "r", kind: "rest", durationSec: 180 },
+          endurance({ id: "e2", steps: [{ reps: 1, work: { distanceM: 3000 } }] }),
+        ],
+        { notes: "Gara simulata" }
+      )
+    );
+    expect(r.workout.description).toBe("Gara simulata — Terreno pianeggiante");
+    expect(r.workout.segments[0].steps[1]).toMatchObject({
+      intensity: "REST",
+      durationType: "TIME",
+      durationValue: 180,
+    });
+  });
+
+  it("converts a legacy cardio session through normalizeSession", () => {
+    const r = convert({
+      ...session([]),
+      segments: undefined,
+      type: "cardio",
+      notes: "Recuperi attivi",
+      cardioFormat: "intervals",
+      intervals: [{ reps: 6, work: { distanceM: 400, targetPace: "3:40/km" }, recovery: { durationSec: 90 } }],
+    });
+    const rep = r.workout.segments[0].steps[0] as GarminRepeatStep;
+    expect(rep.repeatValue).toBe(6);
+    // Session title/notes go on the workout, not repeated on the first step.
+    expect(rep.steps[0].description).toBeNull();
+    expect(r.workout.description).toBe("Recuperi attivi");
+  });
+
+  it("turns a stepless continuous run into one timed step", () => {
+    const r = convert({
+      ...session([]),
+      segments: undefined,
+      type: "cardio",
+      cardioFormat: "continuous",
+      durationMin: 45,
+    });
+    expect(r.workout.segments[0].steps).toEqual([
+      expect.objectContaining({ durationType: "TIME", durationValue: 2700, intensity: "ACTIVE" }),
+    ]);
+  });
+
+  it("accepts a session without running sport when it has paces in min/km", () => {
+    const s = session([endurance({ steps: [{ reps: 1, work: { distanceM: 1000, targetPace: "4:00/km" } }] })]);
+    expect(sessionToGarminWorkout(s, { programSport: "Generico" }).ok).toBe(true);
+  });
+
+  describe("errors", () => {
+    function errors(s: Session, opts = RUN) {
+      const r = sessionToGarminWorkout(s, opts);
+      expect(r.ok).toBe(false);
+      return r.ok ? [] : r.errors;
+    }
+
+    it("refuses strength and conditioning segments, listing every problem", () => {
+      const errs = errors(
+        session([
+          { id: "s", kind: "strength", groups: [] },
+          endurance({ steps: [{ reps: 1, work: { targetPace: "veloce" } }] }),
+          { id: "c", kind: "conditioning", structure: "amrap", movements: [] },
+        ])
+      );
+      expect(errs).toHaveLength(3);
+      expect(errs[0]).toMatch(/forza/);
+      expect(errs[1]).toMatch(/passo "veloce"/);
+      expect(errs[2]).toMatch(/circuito/);
+    });
+
+    it("refuses non-running paces and sessions that aren't running", () => {
+      expect(
+        errors(session([endurance({ steps: [{ reps: 1, work: { distanceM: 100, targetPace: "1:45/100m" } }] })]))[0]
+      ).toMatch(/passo/);
+      expect(
+        errors(session([endurance({ steps: [{ reps: 1, work: { durationSec: 600 } }] })]), {
+          programSport: "Ciclismo",
+        })[0]
+      ).toMatch(/Non risulta una seduta di corsa/);
+    });
+
+    it("refuses empty sessions and stepless endurance among others", () => {
+      expect(errors(session([{ id: "n", kind: "note", notes: "x" }]))[0]).toMatch(/non contiene/);
+      expect(
+        errors(
+          session([
+            endurance({ id: "a" }),
+            endurance({ id: "b", steps: [{ reps: 1, work: { distanceM: 1000 } }] }),
+          ])
+        )[0]
+      ).toMatch(/nessuna ripetuta/);
+    });
+
+    it("refuses invalid reps", () => {
+      expect(errors(session([endurance({ steps: [{ reps: 0, work: { distanceM: 400 } }] })]))[0]).toMatch(
+        /ripetute non valido/
+      );
+    });
+
+    it("enforces the 100-step limit", () => {
+      const tooMany = Array.from({ length: GARMIN_MAX_STEPS + 1 }, () => ({
+        reps: 1,
+        work: { distanceM: 100 },
+      }));
+      expect(errors(session([endurance({ steps: tooMany })]))[0]).toMatch(/Troppi step.*101/);
+
+      const exactly = tooMany.slice(0, GARMIN_MAX_STEPS);
+      expect(sessionToGarminWorkout(session([endurance({ steps: exactly })]), RUN).ok).toBe(true);
+    });
+  });
+});
+
+describe("sessionDateISO", () => {
+  const s = (id: string, dayOfWeek: number, scheduledDate?: string): Session => ({
+    ...session([]),
+    id,
+    dayOfWeek,
+    ...(scheduledDate ? { scheduledDate } : {}),
+  });
+  const cycles: Cycle[] = [
+    { cycleNumber: 1, weeks: [{ weekNumber: 1, sessions: [s("a", 0)] }, { weekNumber: 2, sessions: [s("b", 2)] }] },
+    { cycleNumber: 2, weeks: [{ weekNumber: 1, sessions: [s("c", 6), s("d", 3, "2027-03-01")] }] },
+  ];
+
+  it("places sessions from startDate across cycles, with scheduledDate winning", () => {
+    const program = { startDate: "2026-12-14", cycles };
+    expect(sessionDateISO(program, "a")).toBe("2026-12-14");
+    expect(sessionDateISO(program, "b")).toBe("2026-12-23");
+    expect(sessionDateISO(program, "c")).toBe("2027-01-03");
+    expect(sessionDateISO(program, "d")).toBe("2027-03-01");
+  });
+
+  it("returns null when it can't place the session", () => {
+    expect(sessionDateISO({ cycles }, "a")).toBeNull();
+    expect(sessionDateISO({ cycles }, "d")).toBe("2027-03-01");
+    expect(sessionDateISO({ startDate: "2026-12-14", cycles }, "zzz")).toBeNull();
+  });
+});
+
+describe("workoutFingerprint", () => {
+  it("changes with the payload or the date, not with ownerId", () => {
+    const w = convert(session([endurance({ steps: [{ reps: 1, work: { distanceM: 1000 } }] })])).workout;
+    const f = workoutFingerprint(w, "2027-01-01");
+    expect(workoutFingerprint({ ...w, ownerId: 42 }, "2027-01-01")).toBe(f);
+    expect(workoutFingerprint(w, "2027-01-02")).not.toBe(f);
+    expect(workoutFingerprint({ ...w, workoutName: "x" }, "2027-01-01")).not.toBe(f);
+  });
+});
