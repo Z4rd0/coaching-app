@@ -41,3 +41,6 @@ next-env.d.ts
 athleteAccess-strava.bak.json
 *.bak.json
 backup.err
+
+# Documentazione Garmin (CONFIDENZIALE: non va mai in git)
+docs/garmin-private/
