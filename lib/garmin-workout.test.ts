@@ -392,3 +392,41 @@ describe("garminSyncState", () => {
     expect(garminSyncState(rec, null)).toBe("synced");
   });
 });
+
+describe("running-only fields", () => {
+  it("ends a recovery when heart rate drops below the threshold", () => {
+    const r = convert(
+      session([
+        endurance({
+          steps: [
+            {
+              reps: 4,
+              work: { distanceM: 1000, targetPace: "3:50/km" },
+              recovery: { untilHrBelow: 130, durationSec: 180, kind: "jog" },
+            },
+          ],
+        }),
+      ])
+    );
+    const rep = r.workout.segments[0].steps[0] as GarminRepeatStep;
+    const rec = rep.steps[1];
+    expect(rec.durationType).toBe("HR_LESS_THAN");
+    expect(rec.durationValue).toBe(130);
+    expect(rec.durationValueType).toBeNull();
+    expect(rec.description).toContain("max 3'");
+  });
+
+  it("rejects an impossible heart-rate threshold", () => {
+    const r = sessionToGarminWorkout(
+      session([endurance({ steps: [{ reps: 1, work: { durationSec: 600, untilHrBelow: 20 } }] })]),
+      RUN
+    );
+    expect(r.ok).toBe(false);
+  });
+
+  it("trusts session.sport = running without program sport or paces", () => {
+    const s = session([endurance({ format: "continuous", steps: [{ reps: 1, work: { durationSec: 1800, targetHR: "Z2" } }] })]);
+    expect(sessionToGarminWorkout(s, {}).ok).toBe(false);
+    expect(sessionToGarminWorkout({ ...s, sport: "running" }, {}).ok).toBe(true);
+  });
+});

@@ -98,6 +98,9 @@ export interface CardioIntervalStep {
   durationSec?: number;  // e.g. 180 for 3'
   targetPace?: string;   // e.g. "4:00/km", "1:45/100m"
   targetHR?: string;     // e.g. "Z4" or "165-170"
+  /** Ends the step when heart rate drops below this (bpm) — typically a
+   *  recovery: "recupera finché la FC scende sotto 130". Wins over distance/time. */
+  untilHrBelow?: number;
 }
 
 /** A repeated work/recovery pair, e.g. 5× (1000m @ 4:00/km, rec 2' jog). */
@@ -242,6 +245,10 @@ export interface Session {
   // Cardio-specific (running/cycling/swim) — structured interval prescription
   cardioFormat?: CardioFormat;
   intervals?: CardioInterval[];
+  /** "Corsa" in the type menu: type stays "cardio" (logs, stats, colours keep
+   *  working), and the session is authored as running blocks in `segments`
+   *  (warm-up, continuous, repeats, cool-down) — see RunningEditor. */
+  sport?: SessionSport;
   // ── Composable model (additive — see /MIGRATION_SEGMENTS.md) ──
   /** New source of truth: ordered heterogeneous segments. Optional during the
    *  migration; when absent, normalizeSession() synthesizes it from the legacy
@@ -447,6 +454,8 @@ export interface WorkoutLog {
 // ─── UI helpers ───────────────────────────────────────────────────────────────
 
 export type SessionType = Session["type"];
+
+export type SessionSport = "running";
 
 export const SESSION_TYPE_LABELS: Record<SessionType, string> = {
   strength: "Forza",

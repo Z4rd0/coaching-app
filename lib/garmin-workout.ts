@@ -38,7 +38,7 @@ export interface GarminWorkoutStep {
   stepOrder: number;
   intensity: GarminIntensity;
   description: string | null;
-  durationType: "TIME" | "DISTANCE" | "OPEN";
+  durationType: "TIME" | "DISTANCE" | "OPEN" | "HR_LESS_THAN";
   durationValue: number | null;
   durationValueType: "METER" | null;
   targetType: "OPEN" | "PACE" | "HEART_RATE";
@@ -263,8 +263,17 @@ function buildStep(
   if (step.distanceM != null && !hasDist) ctx.errors.push(`${where}: distanza non valida`);
   if (step.durationSec != null && !hasTime) ctx.errors.push(`${where}: durata non valida`);
 
+  const hrStop = step.untilHrBelow;
+  const hasHrStop = hrStop != null && Number.isFinite(hrStop) && validBpm(hrStop);
+  if (hrStop != null && !hasHrStop) ctx.errors.push(`${where}: FC di fine step non valida (${hrStop})`);
+
   const { target, note } = buildTarget(step, where, ctx);
-  const extra = hasDist && hasTime ? `circa ${fmtDuration(step.durationSec!)}` : undefined;
+  // "Until HR < X" ends the step; a distance/time alongside it is only a guide.
+  const extra = hasHrStop
+    ? joinText(hasDist ? `max ${step.distanceM} m` : undefined, hasTime ? `max ${fmtDuration(step.durationSec!)}` : undefined)
+    : hasDist && hasTime
+      ? `circa ${fmtDuration(step.durationSec!)}`
+      : undefined;
   const description = joinText(text, extra, note);
 
   return {
@@ -272,9 +281,9 @@ function buildStep(
     stepOrder: ++ctx.order,
     intensity,
     description: description ? truncate(description, STEP_DESCRIPTION_MAX) : null,
-    durationType: hasDist ? "DISTANCE" : hasTime ? "TIME" : "OPEN",
-    durationValue: hasDist ? step.distanceM! : hasTime ? step.durationSec! : null,
-    durationValueType: hasDist ? "METER" : null,
+    durationType: hasHrStop ? "HR_LESS_THAN" : hasDist ? "DISTANCE" : hasTime ? "TIME" : "OPEN",
+    durationValue: hasHrStop ? hrStop! : hasDist ? step.distanceM! : hasTime ? step.durationSec! : null,
+    durationValueType: !hasHrStop && hasDist ? "METER" : null,
     ...target,
     targetValueType: null,
   };
@@ -415,7 +424,7 @@ export function sessionToGarminWorkout(
     }
   });
 
-  if (!sportLooksLikeRunning(opts.programSport) && ctx.paces === 0) {
+  if (session.sport !== "running" && !sportLooksLikeRunning(opts.programSport) && ctx.paces === 0) {
     ctx.errors.push(
       "Non risulta una seduta di corsa: imposta lo sport del programma (es. Corsa) o indica i passi in min/km"
     );
