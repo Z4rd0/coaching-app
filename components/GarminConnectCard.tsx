@@ -10,7 +10,12 @@ type Status = "loading" | "idle" | "connecting" | "connected" | "expired" | "err
  * Reads the outcome of the OAuth round-trip from `?garmin=` and the current
  * state from /api/garmin/status (tokens never reach the browser).
  */
-export default function GarminConnectCard() {
+export default function GarminConnectCard({
+  idleText = "Ricevi gli allenamenti del coach sul tuo orologio",
+}: {
+  /** Subtitle shown while not connected. */
+  idleText?: string;
+} = {}) {
   const { user } = useAuth();
   const [status, setStatus] = useState<Status>("loading");
   const [busy, setBusy] = useState(false);
@@ -98,7 +103,7 @@ export default function GarminConnectCard() {
       ? "Autorizzazione annullata."
       : status === "expired"
       ? "Collegamento scaduto: ricollega Garmin."
-      : "Ricevi gli allenamenti del coach sul tuo orologio";
+      : idleText;
 
   return (
     <button

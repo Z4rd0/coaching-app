@@ -1,15 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { collection, getDocs } from "firebase/firestore";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { getPrograms } from "@/lib/firestore";
-import type { Cycle, Program } from "@/types";
+import type { Cycle, Program, Session } from "@/types";
 import type { ProgramStore, ProgramFormValues, ProgramStatus } from "@/lib/programStore";
 import { emptyCycle } from "@/lib/programHelpers";
 import { isMondayISODate } from "@/lib/dates";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import ProgramBuilder from "@/components/ProgramBuilder";
+import GarminSessionControl from "@/components/GarminSessionControl";
+import { getFirebaseDb } from "@/lib/firebase";
+import { findSession, sessionDateISO, type GarminWorkoutSync } from "@/lib/garmin-workout";
 
 const inputCls =
   "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary";
@@ -30,6 +34,7 @@ export default function ProgramFormPage({
   makeStore,
   title,
   allowTemplateCopy = false,
+  garminAthleteId,
 }: {
   mode: "create" | "edit";
   /** Required in edit mode. */
@@ -39,6 +44,9 @@ export default function ProgramFormPage({
   title: string;
   /** Offer "copy from library" alongside "build from scratch" (create mode). */
   allowTemplateCopy?: boolean;
+  /** Athlete programs only: enables "Invia a Garmin" on sessions (edit mode)
+   *  when that athlete has connected Garmin. */
+  garminAthleteId?: string;
 }) {
   const { user } = useAuth();
   const router = useRouter();
@@ -63,6 +71,42 @@ export default function ProgramFormPage({
 
   const store = user ? makeStore(user.uid) : null;
 
+  // ── Garmin (athlete programs, edit mode) ──
+  // The server sends the SAVED program, so keep the saved copy to compare with
+  // what's on screen.
+  const garminEnabled = mode === "edit" && !!programId && !!garminAthleteId;
+  const [saved, setSaved] = useState<{ cycles: Cycle[]; sport: string; startDate: string } | null>(null);
+  const [garmin, setGarmin] = useState<{ connected: boolean; canImportWorkouts: boolean } | null>(null);
+  const [garminRecords, setGarminRecords] = useState<Record<string, GarminWorkoutSync>>({});
+
+  const loadGarminRecords = useCallback(async () => {
+    if (!user || !garminAthleteId) return;
+    const snap = await getDocs(
+      collection(getFirebaseDb(), `coaches/${user.uid}/athletes/${garminAthleteId}/garminWorkouts`)
+    );
+    const recs: Record<string, GarminWorkoutSync> = {};
+    snap.forEach((d) => { recs[d.id] = d.data() as GarminWorkoutSync; });
+    setGarminRecords(recs);
+  }, [user, garminAthleteId]);
+
+  useEffect(() => {
+    if (!user || !garminEnabled) return;
+    (async () => {
+      try {
+        const res = await fetch(`/api/garmin/athlete-status?athleteId=${encodeURIComponent(garminAthleteId!)}`, {
+          headers: { Authorization: `Bearer ${await user.getIdToken()}` },
+        });
+        if (!res.ok) return;
+        const status = await res.json();
+        setGarmin(status);
+        if (status.connected) await loadGarminRecords();
+      } catch (err) {
+        // Garmin is an extra: the editor works without it.
+        console.error("garmin status failed:", err);
+      }
+    })();
+  }, [user, garminEnabled, garminAthleteId, loadGarminRecords]);
+
   useEffect(() => {
     if (!user) return;
     const s = makeStore(user.uid);
@@ -80,6 +124,7 @@ export default function ProgramFormPage({
         setSport(loaded.sport);
         setStartDate(loaded.startDate);
         setCycles(loaded.cycles);
+        setSaved({ cycles: loaded.cycles, sport: loaded.sport, startDate: loaded.startDate });
         setIsActive(loaded.isActive);
         setStatus(loaded.status);
       }
@@ -114,12 +159,58 @@ export default function ProgramFormPage({
       const id = mode === "edit" && programId
         ? (await store.update(programId, values()), programId)
         : await store.create(values());
+      if (garminEnabled) await cleanupGarmin();
       await finish(id);
     } catch {
       setError("Errore nel salvataggio");
       setSaving(false);
     }
   };
+
+  /** Sessions removed from the program that were on the athlete's Garmin
+   *  calendar are removed there too. Best effort: the save already succeeded. */
+  const cleanupGarmin = async () => {
+    if (!user || !programId || !garminAthleteId) return;
+    const kept = new Set(
+      cycles.flatMap((c) => c.weeks.flatMap((w) => w.sessions.map((s) => s.id).filter(Boolean)))
+    );
+    const orphaned = Object.entries(garminRecords).some(
+      ([sid, r]) => r.programId === programId && r.workoutId && !kept.has(sid)
+    );
+    if (!orphaned) return;
+    try {
+      const res = await fetch("/api/garmin/workout/cleanup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+        body: JSON.stringify({ athleteId: garminAthleteId, programId }),
+      });
+      if (!res.ok) console.error("garmin cleanup failed:", await res.text());
+    } catch (err) {
+      console.error("garmin cleanup failed:", err);
+    }
+  };
+
+  const renderGarmin =
+    garminEnabled && garmin?.connected && saved && programId && garminAthleteId
+      ? (session: Session) => {
+          const savedSession = session.id ? findSession(saved, session.id) : null;
+          return (
+            <GarminSessionControl
+              session={session}
+              saved={{
+                session: savedSession,
+                date: savedSession?.id ? sessionDateISO(saved, savedSession.id) : null,
+                sport: saved.sport,
+              }}
+              record={(session.id && garminRecords[session.id]) || null}
+              athleteId={garminAthleteId}
+              programId={programId}
+              canImport={garmin.canImportWorkouts}
+              onSynced={() => void loadGarminRecords()}
+            />
+          );
+        }
+      : undefined;
 
   const handleCopyTemplate = async (template: Program) => {
     if (!store?.copyTemplate) return;
@@ -320,7 +411,7 @@ export default function ProgramFormPage({
             )}
           </div>
 
-          <ProgramBuilder cycles={cycles} onChange={setCycles} />
+          <ProgramBuilder cycles={cycles} onChange={setCycles} renderSessionExtra={renderGarmin} />
 
           {error && <p className="text-red-400 text-sm bg-red-500/10 rounded-xl px-4 py-3">{error}</p>}
 

@@ -19,6 +19,7 @@ import SessionProfile from "@/components/SessionProfile";
 import { loadSummary } from "@/lib/load";
 import { buildAlerts, resolveThresholds, alertRank } from "@/lib/alerts";
 import Link from "next/link";
+import GarminConnectCard from "@/components/GarminConnectCard";
 
 type View = "coach" | "personal";
 
@@ -31,6 +32,12 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [sessionExpanded, setSessionExpanded] = useState(false);
   const [adherence, setAdherence] = useState<AthleteAdherence[]>([]);
+
+  // Back from Garmin's consent screen (/dashboard?view=personal&garmin=…):
+  // open the tab where the coach connected their own watch.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("view") === "personal") setView("personal");
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -278,6 +285,8 @@ export default function DashboardPage() {
       {/* ── PERSONAL VIEW ── */}
       {view === "personal" && (
         <>
+          <GarminConnectCard idleText="Il mio Garmin: ricevi i tuoi allenamenti sull'orologio" />
+
           {program && (
             <Link
               href={`/programs/${program.id}`}

@@ -16,7 +16,9 @@ function fmtTime(s?: number): string | null {
 function fmtStep(step?: CardioIntervalStep): string {
   if (!step) return "";
   const measure = [fmtDist(step.distanceM), fmtTime(step.durationSec)].filter(Boolean).join(" / ");
-  let out = measure || "—";
+  let out = step.untilHrBelow
+    ? `fino a FC < ${step.untilHrBelow}${measure ? ` (max ${measure})` : ""}`
+    : measure || "libero (tasto lap)";
   if (step.targetPace) out += ` @ ${step.targetPace}`;
   if (step.targetHR) out += ` · FC ${step.targetHR}`;
   return out;

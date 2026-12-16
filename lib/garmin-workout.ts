@@ -1,0 +1,546 @@
+/**
+ * Session → Garmin Training API V2 workout (single sport, RUNNING).
+ *
+ * PURE: no I/O, no clock, no randomness — safe on client and server, and the
+ * fingerprint below is computed identically on both sides, so the coach UI can
+ * tell "changed since it was sent" without a server round trip.
+ *
+ * All-or-nothing: if any part of the session can't be expressed as a Garmin
+ * running workout the result is `{ ok: false, errors }` listing EVERY problem,
+ * and nothing is sent. A partial workout on the athlete's watch is worse than
+ * none.
+ *
+ * Mapping (see GARMIN_INTEGRAZIONE.md):
+ *  - each EnduranceSegment → its CardioInterval[] in order
+ *  - reps > 1 → WorkoutRepeatStep (REPEAT_UNTIL_STEPS_CMPLT) with [work, recovery]
+ *  - distanceM → DISTANCE (m), durationSec → TIME (s), neither → OPEN (lap key)
+ *  - targetPace → PACE as speed in m/s; targetHR → HEART_RATE zone or bpm range
+ *  - RestSegment → REST step; NoteSegment → workout description
+ *  - strength / conditioning segments → error
+ */
+import type {
+  CardioInterval,
+  CardioIntervalStep,
+  Cycle,
+  Segment,
+  SegmentPurpose,
+  Session,
+} from "@/types";
+import { normalizeSession } from "./segments";
+import { fromLocalISODate, isValidLocalISODate, toLocalISODate } from "./dates";
+
+// ─── Garmin payload types (only the fields we send) ───────────────────────────
+
+export type GarminIntensity = "REST" | "WARMUP" | "COOLDOWN" | "RECOVERY" | "ACTIVE" | "INTERVAL";
+
+export interface GarminWorkoutStep {
+  type: "WorkoutStep";
+  stepOrder: number;
+  intensity: GarminIntensity;
+  description: string | null;
+  durationType: "TIME" | "DISTANCE" | "OPEN" | "HR_LESS_THAN";
+  durationValue: number | null;
+  durationValueType: "METER" | null;
+  targetType: "OPEN" | "PACE" | "HEART_RATE";
+  targetValue: number | null;
+  targetValueLow: number | null;
+  targetValueHigh: number | null;
+  targetValueType: null;
+}
+
+export interface GarminRepeatStep {
+  type: "WorkoutRepeatStep";
+  stepOrder: number;
+  repeatType: "REPEAT_UNTIL_STEPS_CMPLT";
+  repeatValue: number;
+  skipLastRestStep: boolean;
+  steps: GarminWorkoutStep[];
+}
+
+export type GarminStep = GarminWorkoutStep | GarminRepeatStep;
+
+export interface GarminWorkout {
+  /** Required by Garmin on update only (from the create response). */
+  ownerId?: number;
+  workoutName: string;
+  description: string | null;
+  sport: "RUNNING";
+  workoutProvider: string;
+  workoutSourceId: string;
+  isSessionTransitionEnabled: false;
+  segments: [
+    {
+      segmentOrder: 1;
+      sport: "RUNNING";
+      poolLength: null;
+      poolLengthUnit: null;
+      steps: GarminStep[];
+    },
+  ];
+}
+
+export type ConversionResult =
+  | { ok: true; workout: GarminWorkout; stepCount: number }
+  | { ok: false; errors: string[] };
+
+// ─── Limits ───────────────────────────────────────────────────────────────────
+
+/** Single-sport workouts: max 100 steps (Training API V2 §3.1). Repeat blocks
+ *  are counted too — conservative, so we never get a 400 at the limit. */
+export const GARMIN_MAX_STEPS = 100;
+export const GARMIN_PROVIDER = "Coaching App"; // ≤ 20 chars
+const WORKOUT_NAME_MAX = 80;
+const WORKOUT_DESCRIPTION_MAX = 1024;
+const STEP_DESCRIPTION_MAX = 512;
+/** A single target pace becomes a band of ± this many seconds per km. */
+export const PACE_TOLERANCE_SEC = 5;
+/** A single target bpm becomes a band of ± this many beats. */
+export const HR_TOLERANCE_BPM = 3;
+
+// ─── Parsers ──────────────────────────────────────────────────────────────────
+
+export interface PaceRange {
+  /** Seconds per km — `slowSec` ≥ `fastSec`. */
+  slowSec: number;
+  fastSec: number;
+}
+
+/** "4:00", "4'00\"", "4.00" → seconds. */
+function parseMinSec(s: string): number | null {
+  const m = s.trim().match(/^(\d{1,2})\s*[:'’.]\s*(\d{2})\s*(?:"|”|'')?$/);
+  if (!m) return null;
+  const sec = Number(m[2]);
+  if (sec >= 60) return null;
+  const total = Number(m[1]) * 60 + sec;
+  return total > 0 ? total : null;
+}
+
+/**
+ * Running pace per km: "4:00/km", "4:00 min/km", "4:00-4:10/km", "4:00".
+ * Returns null for anything else — including other units ("/100m", "/mi"),
+ * which are not running paces we can convert.
+ */
+export function parsePace(raw: string): PaceRange | null {
+  let s = raw.trim().toLowerCase();
+  const unit = s.match(/(?:min)?\s*\/\s*(.+)$/);
+  if (unit) {
+    if (unit[1].trim() !== "km") return null;
+    s = s.slice(0, unit.index).trim();
+  }
+  const parts = s.split(/\s*[-–—]\s*/);
+  if (parts.length > 2) return null;
+  const secs = parts.map(parseMinSec);
+  if (secs.some((v) => v == null)) return null;
+  const [a, b] = secs as number[];
+  if (b == null) {
+    return { slowSec: a + PACE_TOLERANCE_SEC, fastSec: Math.max(1, a - PACE_TOLERANCE_SEC) };
+  }
+  return { slowSec: Math.max(a, b), fastSec: Math.min(a, b) };
+}
+
+/** Seconds per km → metres per second. */
+export const paceToSpeed = (secPerKm: number) => 1000 / secPerKm;
+
+export type HeartRateTarget = { zone: number } | { low: number; high: number };
+
+/** "Z4", "zona 4", "165-170", "165 bpm". Zones 1–5 are the athlete's own. */
+export function parseHeartRate(raw: string): HeartRateTarget | null {
+  const s = raw.trim().toLowerCase();
+  const zone = s.match(/^z(?:ona|one)?\s*([1-5])$/);
+  if (zone) return { zone: Number(zone[1]) };
+  const range = s.match(/^(\d{2,3})\s*[-–—]\s*(\d{2,3})\s*(?:bpm)?$/);
+  if (range) {
+    const [a, b] = [Number(range[1]), Number(range[2])];
+    if (!validBpm(a) || !validBpm(b)) return null;
+    return { low: Math.min(a, b), high: Math.max(a, b) };
+  }
+  const single = s.match(/^(\d{2,3})\s*(?:bpm)?$/);
+  if (single) {
+    const v = Number(single[1]);
+    if (!validBpm(v)) return null;
+    return { low: v - HR_TOLERANCE_BPM, high: v + HR_TOLERANCE_BPM };
+  }
+  return null;
+}
+
+const validBpm = (v: number) => v >= 40 && v <= 230;
+
+/** Free-text program sport that clearly means running. */
+export function sportLooksLikeRunning(sport?: string): boolean {
+  if (!sport) return false;
+  return /\b(corsa|running|run|runner|trail|maratona|mezza|podismo|atletica|jogging|ultra)\b/i.test(
+    sport
+  );
+}
+
+// ─── Conversion ───────────────────────────────────────────────────────────────
+
+const truncate = (s: string, max: number) => (s.length > max ? s.slice(0, max - 1) + "…" : s);
+
+const joinText = (...parts: (string | undefined | null)[]) =>
+  parts
+    .map((p) => p?.trim())
+    .filter(Boolean)
+    .join(" — ");
+
+function fmtDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s ? `${m}'${String(s).padStart(2, "0")}"` : `${m}'`;
+}
+
+interface Ctx {
+  errors: string[];
+  order: number;
+  paces: number; // how many pace targets were seen (for running detection)
+}
+
+type StepTarget = Pick<
+  GarminWorkoutStep,
+  "targetType" | "targetValue" | "targetValueLow" | "targetValueHigh"
+>;
+
+const OPEN_TARGET: StepTarget = {
+  targetType: "OPEN",
+  targetValue: null,
+  targetValueLow: null,
+  targetValueHigh: null,
+};
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+function buildTarget(
+  step: CardioIntervalStep,
+  where: string,
+  ctx: Ctx
+): { target: StepTarget; note?: string } {
+  let pace: PaceRange | null = null;
+  let hr: HeartRateTarget | null = null;
+
+  if (step.targetPace?.trim()) {
+    pace = parsePace(step.targetPace);
+    if (!pace) ctx.errors.push(`${where}: passo "${step.targetPace}" non riconosciuto (usa es. 4:30/km)`);
+    else ctx.paces++;
+  }
+  if (step.targetHR?.trim()) {
+    hr = parseHeartRate(step.targetHR);
+    if (!hr) ctx.errors.push(`${where}: frequenza cardiaca "${step.targetHR}" non riconosciuta (usa es. Z3 o 150-160)`);
+  }
+
+  if (pace) {
+    return {
+      target: {
+        targetType: "PACE",
+        targetValue: null,
+        // Low = slower speed. Rounded so the payload (and its fingerprint) is stable.
+        targetValueLow: round3(paceToSpeed(pace.slowSec)),
+        targetValueHigh: round3(paceToSpeed(pace.fastSec)),
+      },
+      // Running has no secondary target: an HR cue alongside a pace goes in text.
+      note: hr ? `FC ${step.targetHR!.trim()}` : undefined,
+    };
+  }
+  if (hr) {
+    return {
+      target:
+        "zone" in hr
+          ? { targetType: "HEART_RATE", targetValue: hr.zone, targetValueLow: null, targetValueHigh: null }
+          : { targetType: "HEART_RATE", targetValue: null, targetValueLow: hr.low, targetValueHigh: hr.high },
+    };
+  }
+  return { target: OPEN_TARGET };
+}
+
+function buildStep(
+  step: CardioIntervalStep,
+  intensity: GarminIntensity,
+  text: string,
+  where: string,
+  ctx: Ctx
+): GarminWorkoutStep {
+  const hasDist = step.distanceM != null && step.distanceM > 0;
+  const hasTime = step.durationSec != null && step.durationSec > 0;
+  if (step.distanceM != null && !hasDist) ctx.errors.push(`${where}: distanza non valida`);
+  if (step.durationSec != null && !hasTime) ctx.errors.push(`${where}: durata non valida`);
+
+  const hrStop = step.untilHrBelow;
+  const hasHrStop = hrStop != null && Number.isFinite(hrStop) && validBpm(hrStop);
+  if (hrStop != null && !hasHrStop) ctx.errors.push(`${where}: FC di fine step non valida (${hrStop})`);
+
+  const { target, note } = buildTarget(step, where, ctx);
+  // "Until HR < X" ends the step; a distance/time alongside it is only a guide.
+  const extra = hasHrStop
+    ? joinText(hasDist ? `max ${step.distanceM} m` : undefined, hasTime ? `max ${fmtDuration(step.durationSec!)}` : undefined)
+    : hasDist && hasTime
+      ? `circa ${fmtDuration(step.durationSec!)}`
+      : undefined;
+  const description = joinText(text, extra, note);
+
+  return {
+    type: "WorkoutStep",
+    stepOrder: ++ctx.order,
+    intensity,
+    description: description ? truncate(description, STEP_DESCRIPTION_MAX) : null,
+    durationType: hasHrStop ? "HR_LESS_THAN" : hasDist ? "DISTANCE" : hasTime ? "TIME" : "OPEN",
+    durationValue: hasHrStop ? hrStop! : hasDist ? step.distanceM! : hasTime ? step.durationSec! : null,
+    durationValueType: !hasHrStop && hasDist ? "METER" : null,
+    ...target,
+    targetValueType: null,
+  };
+}
+
+function workIntensity(purpose: SegmentPurpose | undefined, repeated: boolean): GarminIntensity {
+  if (purpose === "warmup") return "WARMUP";
+  if (purpose === "cooldown") return "COOLDOWN";
+  return repeated ? "INTERVAL" : "ACTIVE";
+}
+
+function intervalSteps(
+  iv: CardioInterval,
+  purpose: SegmentPurpose | undefined,
+  leadText: string,
+  where: string,
+  ctx: Ctx
+): GarminStep[] {
+  if (!Number.isInteger(iv.reps) || iv.reps < 1) {
+    ctx.errors.push(`${where}: numero di ripetute non valido (${iv.reps})`);
+    return [];
+  }
+  const repeated = iv.reps > 1;
+  const workText = joinText(leadText, iv.label, iv.notes);
+
+  // The repeat container takes its stepOrder before its children, as in
+  // Garmin's examples.
+  const repeatOrder = repeated ? ++ctx.order : 0;
+  const children: GarminWorkoutStep[] = [
+    buildStep(iv.work, workIntensity(purpose, repeated), workText, `${where}, lavoro`, ctx),
+  ];
+  if (iv.recovery) {
+    const recIntensity: GarminIntensity = iv.recovery.kind === "stand" ? "REST" : "RECOVERY";
+    const recText =
+      iv.recovery.kind === "walk" ? "Cammino" : iv.recovery.kind === "jog" ? "Corsa lenta" : "";
+    children.push(buildStep(iv.recovery, recIntensity, recText, `${where}, recupero`, ctx));
+  }
+  if (!repeated) return children;
+  return [
+    {
+      type: "WorkoutRepeatStep",
+      stepOrder: repeatOrder,
+      repeatType: "REPEAT_UNTIL_STEPS_CMPLT",
+      repeatValue: iv.reps,
+      skipLastRestStep: false,
+      steps: children,
+    },
+  ];
+}
+
+function segmentLabel(seg: Segment, i: number): string {
+  return `Blocco ${i + 1}${seg.title ? ` (${seg.title})` : ""}`;
+}
+
+const KIND_LABELS: Record<string, string> = {
+  strength: "forza",
+  conditioning: "circuito/condizionamento",
+};
+
+export interface ConversionOptions {
+  /** Program.sport — free text; used to confirm this is a running session. */
+  programSport?: string;
+}
+
+export function sessionToGarminWorkout(
+  session: Session,
+  opts: ConversionOptions = {}
+): ConversionResult {
+  const ctx: Ctx = { errors: [], order: 0, paces: 0 };
+  const segments = normalizeSession(session);
+  const steps: GarminStep[] = [];
+  const notes: string[] = [];
+
+  const workable = segments.filter((s) => s.kind !== "note");
+  if (workable.length === 0) ctx.errors.push("La seduta non contiene blocchi da eseguire");
+
+  segments.forEach((seg, i) => {
+    const where = segmentLabel(seg, i);
+    switch (seg.kind) {
+      case "note": {
+        const t = joinText(seg.title, seg.notes);
+        if (t) notes.push(t);
+        return;
+      }
+      case "rest": {
+        const hasTime = seg.durationSec != null && seg.durationSec > 0;
+        const text = joinText(seg.title, seg.notes);
+        steps.push({
+          type: "WorkoutStep",
+          stepOrder: ++ctx.order,
+          intensity: "REST",
+          description: text ? truncate(text, STEP_DESCRIPTION_MAX) : null,
+          durationType: hasTime ? "TIME" : "OPEN",
+          durationValue: hasTime ? seg.durationSec! : null,
+          durationValueType: null,
+          ...OPEN_TARGET,
+          targetValueType: null,
+        });
+        return;
+      }
+      case "endurance": {
+        // Synthesized legacy segments copy the session's title/notes, which
+        // already go in workoutName/description: don't repeat them per step.
+        const lead = joinText(
+          seg.title !== session.title ? seg.title : undefined,
+          seg.notes !== session.notes ? seg.notes : undefined
+        );
+        if (seg.steps.length === 0) {
+          // A plain continuous run ("45' facile") is common and unambiguous when
+          // it's the whole session: one timed step from the session duration.
+          if (workable.length === 1 && session.durationMin > 0) {
+            steps.push(
+              buildStep(
+                { durationSec: Math.round(session.durationMin * 60) },
+                workIntensity(seg.purpose, false),
+                lead,
+                where,
+                ctx
+              )
+            );
+          } else {
+            ctx.errors.push(`${where}: nessuna ripetuta o tratto strutturato`);
+          }
+          return;
+        }
+        seg.steps.forEach((iv, j) => {
+          // The segment's title/notes ride on its first step only.
+          steps.push(
+            ...intervalSteps(iv, seg.purpose, j === 0 ? lead : "", `${where}, riga ${j + 1}`, ctx)
+          );
+        });
+        return;
+      }
+      default:
+        ctx.errors.push(
+          `${where}: i blocchi di ${KIND_LABELS[seg.kind] ?? seg.kind} non si possono inviare come corsa Garmin`
+        );
+    }
+  });
+
+  if (session.sport !== "running" && !sportLooksLikeRunning(opts.programSport) && ctx.paces === 0) {
+    ctx.errors.push(
+      "Non risulta una seduta di corsa: imposta lo sport del programma (es. Corsa) o indica i passi in min/km"
+    );
+  }
+  if (ctx.order > GARMIN_MAX_STEPS) {
+    ctx.errors.push(`Troppi step per Garmin: ${ctx.order} (massimo ${GARMIN_MAX_STEPS})`);
+  }
+  if (ctx.errors.length) return { ok: false, errors: ctx.errors };
+
+  const description = joinText(session.notes, ...notes);
+  return {
+    ok: true,
+    stepCount: ctx.order,
+    workout: {
+      workoutName: truncate(session.title?.trim() || "Corsa", WORKOUT_NAME_MAX),
+      description: description ? truncate(description, WORKOUT_DESCRIPTION_MAX) : null,
+      sport: "RUNNING",
+      workoutProvider: GARMIN_PROVIDER,
+      workoutSourceId: GARMIN_PROVIDER,
+      isSessionTransitionEnabled: false,
+      segments: [
+        {
+          segmentOrder: 1,
+          sport: "RUNNING",
+          poolLength: null,
+          poolLengthUnit: null,
+          steps,
+        },
+      ],
+    },
+  };
+}
+
+// ─── Scheduling ───────────────────────────────────────────────────────────────
+
+/**
+ * The calendar day of a session, consistent with getScheduledSessionsForDate:
+ * an explicit scheduledDate wins, otherwise startDate (Monday of week 1) +
+ * absolute week index × 7 + dayOfWeek. Null when it can't be placed.
+ */
+export function sessionDateISO(
+  program: { startDate?: string; cycles: Cycle[] },
+  sessionId: string
+): string | null {
+  let weekIndex = 0;
+  for (const cycle of program.cycles) {
+    for (const week of cycle.weeks) {
+      for (const session of week.sessions) {
+        if (session.id !== sessionId) continue;
+        if (session.scheduledDate) {
+          return isValidLocalISODate(session.scheduledDate) ? session.scheduledDate : null;
+        }
+        if (!program.startDate || !isValidLocalISODate(program.startDate)) return null;
+        const d = fromLocalISODate(program.startDate);
+        d.setDate(d.getDate() + weekIndex * 7 + session.dayOfWeek);
+        return toLocalISODate(d);
+      }
+      weekIndex++;
+    }
+  }
+  return null;
+}
+
+export function findSession(program: { cycles: Cycle[] }, sessionId: string): Session | null {
+  for (const cycle of program.cycles)
+    for (const week of cycle.weeks)
+      for (const session of week.sessions) if (session.id === sessionId) return session;
+  return null;
+}
+
+// ─── Fingerprint ──────────────────────────────────────────────────────────────
+
+/** FNV-1a over the exact payload + date: equal ⇔ nothing to resend. Not
+ *  cryptographic — it only detects edits, and runs in the browser too. */
+export function workoutFingerprint(workout: GarminWorkout, date: string): string {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { ownerId: _ownerId, ...payload } = workout;
+  const s = JSON.stringify({ payload, date });
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+// ─── Sync record ──────────────────────────────────────────────────────────────
+
+/** coaches/{c}/athletes/{a}/garminWorkouts/{sessionId} — written by the
+ *  server only. Ids are saved as soon as Garmin returns them, so a failure
+ *  between "create workout" and "schedule it" is resumed, never duplicated. */
+export interface GarminWorkoutSync {
+  programId: string;
+  workoutId?: number | null;
+  ownerId?: number | null;
+  scheduleId?: number | null;
+  /** Date the schedule was created for ("YYYY-MM-DD"). */
+  date?: string | null;
+  /** workoutFingerprint(workout, "") of the last payload Garmin accepted. */
+  payloadFingerprint?: string | null;
+  syncedAt?: number | null;
+  /** Set while a push/remove is in flight (unix ms), to refuse a double click. */
+  lockedAt?: number | null;
+}
+
+export type GarminSyncState = "not_sent" | "synced" | "outdated" | "incomplete";
+
+/** What the coach button shows, from the record and the current session. */
+export function garminSyncState(
+  record: GarminWorkoutSync | null | undefined,
+  current: { payloadFingerprint: string; date: string } | null
+): GarminSyncState {
+  if (!record?.workoutId) return "not_sent";
+  if (!record.scheduleId) return "incomplete";
+  if (!current) return "synced"; // can't compare (e.g. not convertible any more)
+  return record.payloadFingerprint === current.payloadFingerprint && record.date === current.date
+    ? "synced"
+    : "outdated";
+}

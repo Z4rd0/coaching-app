@@ -287,6 +287,20 @@ export function denormalizeSegments(segments: Segment[]): LegacySessionFields {
  *
  * Pure: no I/O, no mutation.
  */
+/** Legacy projection of a running session: one cardio prescription holding the
+ *  rows of every block, in order. The format is the main block's. */
+function runningLegacyFields(segments: Segment[]): LegacySessionFields {
+  const endurance = segments.filter((s): s is EnduranceSegment => s.kind === "endurance");
+  const main = endurance.find((s) => (s.purpose ?? "main") === "main") ?? endurance[0];
+  return {
+    type: "cardio",
+    cardioFormat: main?.format ?? "continuous",
+    intervals: endurance.flatMap((s) =>
+      s.steps.map((st) => (s.title && !st.label ? { ...st, label: s.title } : st))
+    ),
+  };
+}
+
 export function serializeSessionForWrite(session: Session): Session {
   // Assign the stable id here, on the single write path every program goes
   // through, so ids appear without a separate migration step and an existing
@@ -299,6 +313,18 @@ export function serializeSessionForWrite(session: Session): Session {
       ...denormalizeSegments(session.segments),
       id,
       type: "hybrid",
+      segments: session.segments,
+    };
+  }
+  // "Corsa": authored as running blocks. Segments are authoritative; the legacy
+  // shape is every row in order, so old clients still show the whole run.
+  if (session.sport === "running" && session.segments?.length) {
+    return {
+      ...session,
+      ...runningLegacyFields(session.segments),
+      id,
+      type: "cardio",
+      sport: "running",
       segments: session.segments,
     };
   }

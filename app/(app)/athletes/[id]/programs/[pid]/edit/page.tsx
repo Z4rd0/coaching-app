@@ -12,6 +12,7 @@ export default function EditAthleteProgramPage() {
       programId={programId}
       makeStore={(coachId) => athleteProgramStore(coachId, athleteId)}
       title="Modifica programma"
+      garminAthleteId={athleteId}
     />
   );
 }

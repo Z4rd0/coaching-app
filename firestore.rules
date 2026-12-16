@@ -95,9 +95,18 @@ service cloud.firestore {
             && !("coachComment" in request.resource.data);
         }
 
-        // Catch-all for any other athlete-owned subcollections
+        // Session ↔ Garmin workout/schedule ids. Written only by
+        // /api/garmin/workout (Admin SDK): a forged workoutId would make the
+        // server update or delete a different workout on the athlete's watch.
+        match /garminWorkouts/{sessionId} {
+          allow read: if isCoach(coachId);
+          allow write: if false;
+        }
+
+        // Catch-all for any other athlete-owned subcollections.
+        // Rules are OR-ed, so garminWorkouts must be excluded here explicitly.
         match /{anyCollection}/{anyDoc} {
-          allow read, write: if isCoach(coachId);
+          allow read, write: if isCoach(coachId) && anyCollection != "garminWorkouts";
           allow read: if isAthlete(coachId, athleteId);
         }
       }
