@@ -6,20 +6,30 @@ import {
   verifyGarminState,
 } from "@/lib/garmin";
 import { saveGarminConnection } from "@/lib/garmin-tokens";
+import { getAdminDb } from "@/lib/firebase-admin";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const code = searchParams.get("code");
   const state = searchParams.get("state");
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "";
-  const back = (result: string) =>
-    NextResponse.redirect(`${appUrl}/athlete/dashboard?garmin=${result}`);
-
-  // No code = the athlete declined on Garmin's consent screen.
-  if (!code || !state) return back("denied");
+  // A coach connects their own Garmin from "Il mio allenamento" on /dashboard.
+  let home = "/athlete/dashboard?";
+  const back = (result: string) => NextResponse.redirect(`${appUrl}${home}garmin=${result}`);
 
   // The uid comes from the signed state, never from the query string.
-  const uid = verifyGarminState(state);
+  const uid = state ? verifyGarminState(state) : null;
+  if (uid) {
+    const isCoach = await getAdminDb()
+      .doc(`coaches/${uid}`)
+      .get()
+      .then((s) => s.exists)
+      .catch(() => false);
+    if (isCoach) home = "/dashboard?view=personal&";
+  }
+
+  // No code = the user declined on Garmin's consent screen.
+  if (!code || !state) return back("denied");
   if (!uid) return back("error");
 
   try {
