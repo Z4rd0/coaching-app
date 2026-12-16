@@ -127,7 +127,7 @@ export default function GarminSessionControl({
   };
 
   const remove = () => {
-    if (window.confirm("Rimuovere questa seduta dal calendario Garmin dell'atleta?")) void call("DELETE");
+    if (window.confirm("Rimuovere questa seduta dal calendario Garmin?")) void call("DELETE");
   };
 
   const btn =
@@ -147,7 +147,7 @@ export default function GarminSessionControl({
         )}
         <div className="flex-1" />
         {!canImport ? (
-          <span className="text-slate-500">L&apos;atleta non ha concesso il permesso di importare allenamenti</span>
+          <span className="text-slate-500">Manca il permesso Garmin di importare allenamenti</span>
         ) : dirty ? (
           <span className="text-slate-500">Salva il programma per inviarla</span>
         ) : (

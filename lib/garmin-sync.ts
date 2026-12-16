@@ -38,7 +38,17 @@ export interface AthleteRef {
   coachId: string;
   athleteId: string;
   athleteUid: string;
+  /** The coach's own training: athleteId === coachId === athleteUid, and the
+   *  program is a library program (coaches/{uid}/programs). Sync records still
+   *  live under coaches/{uid}/athletes/{uid}/, like the coach's own logs. */
+  self?: boolean;
 }
+
+/** Where the program lives: the athlete's copy, or the coach's own library. */
+export const programPath = (a: AthleteRef, programId: string) =>
+  a.self
+    ? `coaches/${a.coachId}/programs/${programId}`
+    : `coaches/${a.coachId}/athletes/${a.athleteId}/programs/${programId}`;
 
 /** A failure the route turns into a response, with a message for the coach. */
 export class GarminSyncError extends Error {
@@ -115,9 +125,7 @@ export async function pushSessionToGarmin(
   sessionId: string
 ): Promise<PushResult> {
   const db = getAdminDb();
-  const programSnap = await db
-    .doc(`coaches/${a.coachId}/athletes/${a.athleteId}/programs/${programId}`)
-    .get();
+  const programSnap = await db.doc(programPath(a, programId)).get();
   if (!programSnap.exists) throw new GarminSyncError("not_found", "Programma non trovato.");
   const program = programSnap.data() as AthleteProgram;
 
@@ -271,9 +279,7 @@ export async function cleanupRemovedSessions(
   programId: string
 ): Promise<{ removed: string[]; failed: string[] }> {
   const db = getAdminDb();
-  const programSnap = await db
-    .doc(`coaches/${a.coachId}/athletes/${a.athleteId}/programs/${programId}`)
-    .get();
+  const programSnap = await db.doc(programPath(a, programId)).get();
   const present = new Set<string>();
   if (programSnap.exists) {
     const program = programSnap.data() as AthleteProgram;
