@@ -16,6 +16,14 @@ const STRUCTURE_LABEL: Record<string, string> = {
   interval: "Intervalli",
 };
 
+const FORMAT_LABEL: Record<string, string> = {
+  continuous: "Continua",
+  intervals: "Ripetute",
+  fartlek: "Fartlek",
+  tempo: "Tempo",
+  progression: "Progressivo",
+};
+
 const PURPOSE_LABEL: Record<string, string> = {
   warmup: "Riscaldamento",
   main: "",
@@ -112,7 +120,7 @@ function SegmentBlock({ seg }: { seg: Segment }) {
 
       {seg.kind === "endurance" && (
         <div>
-          <div className="text-[11px] text-slate-500 mb-1 capitalize">{seg.format}</div>
+          <div className="text-[11px] text-slate-500 mb-1">{FORMAT_LABEL[seg.format] ?? seg.format}</div>
           {seg.steps.length > 0 && <CardioIntervals intervals={seg.steps} />}
         </div>
       )}

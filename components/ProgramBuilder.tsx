@@ -5,8 +5,13 @@ import type { Cycle, Week, Session, Exercise, SessionType, HiitBlock, HiitInterv
 import { SESSION_TYPE_LABELS } from "@/types";
 import ExerciseForm from "./ExerciseForm";
 import SegmentEditor from "./SegmentEditor";
+import RunningEditor from "./RunningEditor";
+import { estimateRunSeconds, runningSegmentsFor } from "@/lib/running";
 import { emptyExercise, emptySession, emptyWeek, emptyCycle } from "@/lib/programHelpers";
 import { sessionMeta } from "@/lib/sessionMeta";
+
+/** Menu value of "Corsa": not a SessionType (it is cardio + sport running). */
+const RUNNING_OPTION = "running";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -258,7 +263,7 @@ export default function ProgramBuilder({ cycles, onChange, renderSessionExtra }:
                                 <span className="text-xs font-medium text-slate-400">{DAYS[session.dayOfWeek]}</span>
                               )}
                               <span className="text-xs text-slate-600">·</span>
-                              <span className="text-xs text-slate-400">{SESSION_TYPE_LABELS[session.type]}</span>
+                              <span className="text-xs text-slate-400">{session.sport === "running" ? "Corsa" : SESSION_TYPE_LABELS[session.type]}</span>
                               {session.title && (
                                 <>
                                   <span className="text-xs text-slate-600">·</span>
@@ -271,7 +276,7 @@ export default function ProgramBuilder({ cycles, onChange, renderSessionExtra }:
                                 ? `${session.targetRounds ?? "?"} round · ${session.exercises.length} esercizi · ${session.durationMin} min`
                                 : session.type === "hiit"
                                   ? `${(session.hiitBlocks ?? []).reduce((s, b) => s + b.rounds, 0)} round · ${(session.hiitBlocks ?? []).length} blocco/i · ${session.durationMin} min`
-                                  : session.type === "hybrid"
+                                  : session.type === "hybrid" || session.sport === "running"
                                     ? `${(session.segments ?? []).length} blocchi · ${session.durationMin} min`
                                     : `${session.exercises.length} esercizi · ${session.durationMin} min · RPE ${session.targetRPE}`}
                             </p>
@@ -374,22 +379,43 @@ export default function ProgramBuilder({ cycles, onChange, renderSessionExtra }:
                               </Field>
                               <Field label="Tipo">
                                 <select
-                                  value={session.type}
+                                  value={session.sport === "running" ? RUNNING_OPTION : session.type}
                                   onChange={(e) => {
+                                    // "Corsa" is a cardio session authored as running blocks.
+                                    if (e.target.value === RUNNING_OPTION) {
+                                      updateSession(ci, wi, si, (s) => {
+                                        const segments = runningSegmentsFor(s);
+                                        const est = estimateRunSeconds(segments);
+                                        return {
+                                          ...s,
+                                          type: "cardio",
+                                          sport: "running",
+                                          segments,
+                                          ...(est ? { durationMin: Math.round(est / 60) } : {}),
+                                        };
+                                      });
+                                      return;
+                                    }
                                     const t = e.target.value as SessionType;
                                     // Entering "hybrid" opens the segment editor; leaving it drops
                                     // any segments so the legacy fields re-derive fresh on save.
                                     updateSession(ci, wi, si, (s) => ({
                                       ...s,
                                       type: t,
+                                      sport: undefined,
                                       segments: t === "hybrid" ? (s.segments ?? []) : undefined,
                                     }));
                                   }}
                                   className={selectCls}
                                 >
-                                  {(Object.entries(SESSION_TYPE_LABELS) as [SessionType, string][]).map(([k, v]) => (
-                                    <option key={k} value={k}>{v}</option>
-                                  ))}
+                                  {(Object.entries(SESSION_TYPE_LABELS) as [SessionType, string][]).flatMap(([k, v]) =>
+                                    k === "cardio"
+                                      ? [
+                                          <option key={RUNNING_OPTION} value={RUNNING_OPTION}>Corsa</option>,
+                                          <option key={k} value={k}>{v}</option>,
+                                        ]
+                                      : [<option key={k} value={k}>{v}</option>]
+                                  )}
                                 </select>
                               </Field>
                             </div>
@@ -582,8 +608,21 @@ export default function ProgramBuilder({ cycles, onChange, renderSessionExtra }:
                               />
                             )}
 
-                            {/* Exercises (hidden for HIIT and hybrid) */}
-                            {session.type !== "hiit" && session.type !== "hybrid" && (
+                            {/* Corsa: running blocks; the session duration follows them */}
+                            {session.sport === "running" && (
+                              <RunningEditor
+                                session={session}
+                                onChange={(segs) =>
+                                  updateSession(ci, wi, si, (s) => {
+                                    const est = estimateRunSeconds(segs);
+                                    return { ...s, segments: segs, ...(est ? { durationMin: Math.round(est / 60) } : {}) };
+                                  })
+                                }
+                              />
+                            )}
+
+                            {/* Exercises (hidden for HIIT, hybrid and running) */}
+                            {session.type !== "hiit" && session.type !== "hybrid" && session.sport !== "running" && (
                             <div className="space-y-2">
                               <div className="flex items-center justify-between">
                                 <span className="text-xs text-slate-400 font-medium uppercase tracking-wide">Esercizi</span>
