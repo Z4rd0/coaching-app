@@ -435,6 +435,9 @@ export interface WorkoutLog {
   segmentLogs?: SegmentLog[];
   /** Lap/split data — populated when importing from Strava or Garmin */
   laps?: Lap[];
+  /** "garmin" when the laps came from Garmin Activity Details (possibly added
+   *  to a log typed by hand or imported from Strava for the same session). */
+  lapsSource?: "garmin";
   /** Feedback written by the coach on this workout — shown to the athlete */
   coachComment?: string;
   /** Legacy: old logs may carry an AI analysis from the removed feature */

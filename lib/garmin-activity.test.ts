@@ -9,6 +9,8 @@ import {
   garminLogId,
   inboxDocId,
   isImportableRun,
+  lapsFromDetails,
+  reduceActivityDetail,
   parseGarminActivity,
   pickSession,
   runningSessionsOn,
@@ -90,7 +92,9 @@ describe("ids", () => {
   it("keeps kinds apart in the inbox and strips slashes", () => {
     expect(inboxDocId("activities", "1")).not.toBe(inboxDocId("manuallyUpdatedActivities", "1"));
     expect(inboxDocId("activities", "a/b")).toBe("activities:a_b");
-    expect(garminLogId("a/b")).toBe("garmin_a_b");
+    expect(garminLogId({ summaryId: "a/b" })).toBe("garmin_a_b");
+    expect(garminLogId({ summaryId: "123-detail", activityId: "123" })).toBe(garminLogId({ summaryId: "123", activityId: "123" }));
+    expect(garminLogId({ summaryId: "123-detail" })).toBe("garmin_123");
   });
 });
 
@@ -343,5 +347,111 @@ describe("buildGarminLog", () => {
       v === undefined || (!!v && typeof v === "object" && Object.values(v).some(hasUndefined));
     expect(hasUndefined(buildGarminLog(activity(), null, "athlete"))).toBe(false);
     expect(hasUndefined(buildGarminLog(full, cand(session("s1")), "athlete"))).toBe(false);
+  });
+});
+
+// ─── Laps from Activity Details ───────────────────────────────────────────────
+
+/** Steady 1 s samples: `segments` of [seconds, m/s, bpm]. Timer = clock. */
+function samplesFor(t0: number, segments: [number, number, number][]) {
+  const out: Record<string, number>[] = [];
+  let t = t0;
+  let dist = 0;
+  for (const [secs, speed, hr] of segments) {
+    for (let i = 0; i < secs; i++) {
+      out.push({ startTimeInSeconds: t, totalDistanceInMeters: dist, timerDurationInSeconds: t - t0, heartRate: hr, stepsPerMinute: 170 });
+      t += 1;
+      dist += speed;
+    }
+  }
+  out.push({ startTimeInSeconds: t, totalDistanceInMeters: dist, timerDurationInSeconds: t - t0, heartRate: 0 });
+  return out;
+}
+
+describe("lapsFromDetails", () => {
+  const t0 = 1_700_000_000;
+  // 2 × (1000 m at 4:00/km, 150 bpm + 90 s recovery at 2 m/s, 120 bpm)
+  const segs: [number, number, number][] = [
+    [240, 1000 / 240, 150],
+    [90, 2, 120],
+    [240, 1000 / 240, 160],
+    [90, 2, 125],
+  ];
+  const samples = samplesFor(t0, segs);
+  const lapStarts = [0, 240, 330, 570].map((o) => ({ startTimeInSeconds: t0 + o }));
+
+  it("splits reps and recoveries with distance, time, pace and HR", () => {
+    const laps = lapsFromDetails(samples, lapStarts);
+    expect(laps).toHaveLength(4);
+    expect(laps[0]).toEqual({ index: 1, distanceM: 1000, elapsedSec: 240, avgPaceMinPerKm: "4:00", avgHR: 150, maxHR: 150, avgCadence: 170 });
+    expect(laps[1]).toMatchObject({ index: 2, distanceM: 180, elapsedSec: 90, avgHR: 120 });
+    expect(laps[2]).toMatchObject({ distanceM: 1000, elapsedSec: 240, avgPaceMinPerKm: "4:00", avgHR: 160 });
+    expect(laps[3]).toMatchObject({ index: 4, elapsedSec: 90, avgHR: 125 });
+  });
+
+  it("uses timer time, so a pause inside a lap doesn't count", () => {
+    const paused = samplesFor(t0, [[100, 4, 150]]).map((s) =>
+      s.startTimeInSeconds >= t0 + 50 ? { ...s, startTimeInSeconds: s.startTimeInSeconds + 30 } : s
+    );
+    const laps = lapsFromDetails(paused, [{ startTimeInSeconds: t0 }, { startTimeInSeconds: t0 + 80 }]);
+    expect(laps[0].elapsedSec).toBe(50);
+    expect(laps[0].distanceM).toBe(200);
+  });
+
+  it("returns nothing for one lap, no laps or no samples (manual activities)", () => {
+    expect(lapsFromDetails(samples, [{ startTimeInSeconds: t0 }])).toEqual([]);
+    expect(lapsFromDetails(samples, undefined)).toEqual([]);
+    expect(lapsFromDetails([], lapStarts)).toEqual([]);
+  });
+
+  it("falls back to clock time when samples have no timer", () => {
+    const noTimer = samples.map((s) => {
+      const copy = { ...s };
+      delete copy.timerDurationInSeconds;
+      return copy;
+    });
+    expect(lapsFromDetails(noTimer, lapStarts)[1].elapsedSec).toBe(90);
+  });
+});
+
+describe("reduceActivityDetail", () => {
+  it("keeps the summary and the laps, drops samples and coordinates", () => {
+    const t0 = 1_700_000_000;
+    const raw = {
+      userId: "u",
+      summaryId: "123-detail",
+      activityId: 123,
+      summary: {
+        activityType: "RUNNING",
+        startTimeInSeconds: t0,
+        startTimeOffsetInSeconds: 3600,
+        durationInSeconds: 660,
+        startingLatitudeInDegree: 45.1,
+        startingLongitudeInDegree: 9.2,
+      },
+      samples: samplesFor(t0, [[330, 3, 140], [330, 3, 150]]),
+      laps: [{ startTimeInSeconds: t0 }, { startTimeInSeconds: t0 + 330 }],
+    };
+    const r = reduceActivityDetail(raw);
+    expect(r).not.toHaveProperty("samples");
+    expect(r).not.toHaveProperty("startingLatitudeInDegree");
+    expect(r.summaryId).toBe("123-detail");
+    const a = parseGarminActivity(r)!;
+    expect(a.activityId).toBe("123");
+    expect(a.laps).toHaveLength(2);
+    expect(garminLogId(a)).toBe("garmin_123");
+    // …and the pushed item comes out reduced.
+    const [pushed] = extractPushedActivities({ activityDetails: [raw] });
+    expect(pushed.kind).toBe("activityDetails");
+    expect(pushed.raw).not.toHaveProperty("samples");
+  });
+
+  it("puts the laps on the log", () => {
+    const laps = [
+      { index: 1, distanceM: 1000, elapsedSec: 240 },
+      { index: 2, distanceM: 200, elapsedSec: 90 },
+    ];
+    expect(buildGarminLog(activity({ laps }), null, "athlete").laps).toEqual(laps);
+    expect(buildGarminLog(activity(), null, "athlete")).not.toHaveProperty("laps");
   });
 });

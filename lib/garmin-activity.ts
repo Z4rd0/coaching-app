@@ -14,20 +14,22 @@
  */
 import { normalizeSession } from "./segments";
 import { sessionDateISO } from "./garmin-workout";
-import type { CardioLog, Cycle, LogSource, Session, WorkoutLog } from "@/types";
+import type { CardioLog, Cycle, Lap, LogSource, Session, WorkoutLog } from "@/types";
 
 // ─── Push payload ─────────────────────────────────────────────────────────────
 
-/** Summary types we accept on the activity webhook. Both carry the same
- *  activity summary model. */
-export const GARMIN_ACTIVITY_LIST_KEYS = ["activities", "manuallyUpdatedActivities"] as const;
+/** Summary types we accept on the activity webhook. All carry the activity
+ *  summary; activityDetails nests it under `summary` and adds samples + laps,
+ *  which we reduce to laps on arrival (see reduceActivityDetail). */
+export const GARMIN_ACTIVITY_LIST_KEYS = ["activities", "manuallyUpdatedActivities", "activityDetails"] as const;
 export type GarminActivityKind = (typeof GARMIN_ACTIVITY_LIST_KEYS)[number];
 
 export interface PushedActivity {
   kind: GarminActivityKind;
   garminUserId: string;
   summaryId: string;
-  /** The item exactly as Garmin sent it. */
+  /** The item as Garmin sent it; for activityDetails, reduced to the summary
+   *  and the computed laps (raw samples can exceed a Firestore document). */
   raw: Record<string, unknown>;
 }
 
@@ -56,7 +58,8 @@ export function extractPushedActivities(body: unknown): PushedActivity[] {
       if (!isRecord(raw)) continue;
       const garminUserId = idString(raw.userId);
       const summaryId = idString(raw.summaryId);
-      if (garminUserId && summaryId) out.push({ kind, garminUserId, summaryId, raw });
+      if (!garminUserId || !summaryId) continue;
+      out.push({ kind, garminUserId, summaryId, raw: kind === "activityDetails" ? reduceActivityDetail(raw) : raw });
     }
   }
   return out;
@@ -68,8 +71,11 @@ export function extractPushedActivities(body: unknown): PushedActivity[] {
 export const inboxDocId = (kind: GarminActivityKind, summaryId: string) =>
   `${kind}:${summaryId}`.replace(/\//g, "_");
 
-/** One Garmin activity is one log, whichever list delivered it. */
-export const garminLogId = (summaryId: string) => `garmin_${summaryId}`.replace(/\//g, "_");
+/** One Garmin activity is one log, whichever list delivered it: the summary
+ *  and its details have different summaryIds ("123" / "123-detail") but the
+ *  same activityId. */
+export const garminLogId = (a: { summaryId: string; activityId?: string }) =>
+  `garmin_${a.activityId ?? a.summaryId.replace(/-detail$/, "")}`.replace(/\//g, "_");
 
 // ─── Activity summary ─────────────────────────────────────────────────────────
 
@@ -89,6 +95,8 @@ export interface GarminActivity {
   deviceName?: string;
   isParent?: boolean;
   manual?: boolean;
+  /** Computed from Activity Details samples (absent for plain summaries). */
+  laps?: Lap[];
 }
 
 const num = (v: unknown): number | undefined => {
@@ -119,6 +127,7 @@ export function parseGarminActivity(raw: Record<string, unknown>): GarminActivit
     deviceName: str(raw.deviceName),
     isParent: bool(raw.isParent),
     manual: bool(raw.manual),
+    laps: parseComputedLaps(raw.computedLaps),
   };
   const a: GarminActivity = {
     summaryId,
@@ -131,6 +140,150 @@ export function parseGarminActivity(raw: Record<string, unknown>): GarminActivit
     if (v !== undefined) (a as unknown as Record<string, unknown>)[k] = v;
   }
   return a;
+}
+
+/** Laps we computed and stored ourselves (reduceActivityDetail). */
+function parseComputedLaps(v: unknown): Lap[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const laps = v.filter(
+    (l): l is Lap =>
+      isRecord(l) && typeof l.index === "number" && typeof l.distanceM === "number" && typeof l.elapsedSec === "number"
+  );
+  return laps.length > 0 ? laps : undefined;
+}
+
+// ─── Laps (Activity Details) ──────────────────────────────────────────────────
+
+interface Sample {
+  t: number;
+  dist?: number;
+  timer?: number;
+  hr?: number;
+  cadence?: number;
+}
+
+function parseSamples(v: unknown): Sample[] {
+  if (!Array.isArray(v)) return [];
+  const out: Sample[] = [];
+  for (const r of v) {
+    if (!isRecord(r)) continue;
+    const t = num(r.startTimeInSeconds);
+    if (t === undefined) continue;
+    out.push({
+      t,
+      dist: num(r.totalDistanceInMeters),
+      timer: num(r.timerDurationInSeconds),
+      hr: num(r.heartRate),
+      cadence: num(r.stepsPerMinute),
+    });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/** Value of a cumulative series (distance, timer) at time t, linearly
+ *  interpolated between the samples that carry it. */
+function cumulativeAt(samples: Sample[], key: "dist" | "timer", t: number): number | undefined {
+  const pts = samples.filter((s) => s[key] !== undefined);
+  if (pts.length === 0) return undefined;
+  if (t <= pts[0].t) return pts[0][key];
+  for (let i = 1; i < pts.length; i++) {
+    const b = pts[i];
+    if (t <= b.t) {
+      const a = pts[i - 1];
+      const f = b.t === a.t ? 1 : (t - a.t) / (b.t - a.t);
+      return a[key]! + f * (b[key]! - a[key]!);
+    }
+  }
+  return pts[pts.length - 1][key];
+}
+
+/** Time-weighted mean and max of a sampled value over [from, to). A sample's
+ *  value holds until the next sample (Activity API). */
+function weighted(samples: Sample[], key: "hr" | "cadence", from: number, to: number) {
+  let sum = 0;
+  let weight = 0;
+  let max: number | undefined;
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i][key];
+    if (v === undefined || v <= 0) continue;
+    const start = samples[i].t;
+    const end = i + 1 < samples.length ? samples[i + 1].t : start + 1;
+    const w = Math.min(end, to) - Math.max(start, from);
+    if (w <= 0) continue;
+    sum += v * w;
+    weight += w;
+    max = max === undefined ? v : Math.max(max, v);
+  }
+  return weight > 0 ? { avg: sum / weight, max: max! } : null;
+}
+
+const paceFromSecPerKm = (sec: number) => {
+  const total = Math.round(sec);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+};
+
+/**
+ * Laps (same shape as Strava's) from Activity Details: lap i runs from its
+ * start to the next lap's start, the last one to the last sample. Distance
+ * and moving time are differences of the cumulative series at the bounds
+ * (timer time, so pauses don't count; clock time if the device gives none).
+ * Fewer than two laps say nothing the totals don't: none are returned.
+ */
+export function lapsFromDetails(samplesRaw: unknown, lapsRaw: unknown): Lap[] {
+  const starts = Array.isArray(lapsRaw)
+    ? Array.from(
+        new Set(lapsRaw.map((l) => (isRecord(l) ? num(l.startTimeInSeconds) : undefined)).filter((t): t is number => t !== undefined))
+      ).sort((a, b) => a - b)
+    : [];
+  const samples = parseSamples(samplesRaw);
+  if (starts.length < 2 || samples.length < 2) return [];
+  const end = samples[samples.length - 1].t;
+  const hasTimer = samples.some((s) => s.timer !== undefined);
+
+  const laps: Lap[] = [];
+  for (let i = 0; i < starts.length; i++) {
+    const from = starts[i];
+    const to = i + 1 < starts.length ? starts[i + 1] : end;
+    if (to <= from) continue;
+    const d0 = cumulativeAt(samples, "dist", from);
+    const d1 = cumulativeAt(samples, "dist", to);
+    const distanceM = d0 !== undefined && d1 !== undefined ? Math.max(0, d1 - d0) : 0;
+    const elapsed = hasTimer
+      ? (cumulativeAt(samples, "timer", to) ?? 0) - (cumulativeAt(samples, "timer", from) ?? 0)
+      : to - from;
+    const elapsedSec = Math.max(0, Math.round(elapsed));
+    const lap: Lap = { index: laps.length + 1, distanceM: Math.round(distanceM), elapsedSec };
+    if (distanceM >= 10 && elapsedSec > 0) {
+      const secPerKm = elapsedSec / (distanceM / 1000);
+      if (secPerKm < 3600) lap.avgPaceMinPerKm = paceFromSecPerKm(secPerKm);
+    }
+    const hr = weighted(samples, "hr", from, to);
+    if (hr) {
+      lap.avgHR = Math.round(hr.avg);
+      lap.maxHR = Math.round(hr.max);
+    }
+    const cad = weighted(samples, "cadence", from, to);
+    if (cad) lap.avgCadence = Math.round(cad.avg);
+    laps.push(lap);
+  }
+  return laps.length >= 2 ? laps : [];
+}
+
+/**
+ * An activityDetails item reduced to what we keep: its summary flattened
+ * (with the item's ids and userId) plus the laps computed from the samples.
+ * GPS tracks and per-second samples are not stored.
+ */
+export function reduceActivityDetail(raw: Record<string, unknown>): Record<string, unknown> {
+  const summary = isRecord(raw.summary) ? raw.summary : {};
+  const out: Record<string, unknown> = { ...summary };
+  for (const k of ["userId", "summaryId", "activityId"]) if (raw[k] !== undefined) out[k] = raw[k];
+  // Coordinates are not needed for a training log.
+  delete out.startingLatitudeInDegree;
+  delete out.startingLongitudeInDegree;
+  const laps = lapsFromDetails(raw.samples, raw.laps);
+  if (laps.length > 0) out.computedLaps = laps;
+  return out;
 }
 
 /** Garmin's running activity types (Activity API, Appendix A). */
@@ -346,6 +499,7 @@ export function buildGarminLog(
     writtenBy,
     sessionType: match?.session.type ?? "cardio",
     ...(Object.keys(cardio).length > 0 ? { cardioLog: cardio } : {}),
+    ...(activity.laps?.length ? { laps: activity.laps } : {}),
     source,
   };
 }
