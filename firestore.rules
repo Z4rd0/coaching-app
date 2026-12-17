@@ -134,6 +134,11 @@ service cloud.firestore {
     match /garminUsers/{garminUserId} {
       allow read, write: if false;
     }
+    // Raw Garmin Activity API pushes (inbox processed into logs by the
+    // server). Server-only; Garmin data is never sent to AI services.
+    match /garminActivities/{inboxId} {
+      allow read, write: if false;
+    }
 
     // ── AthleteAccess lookup ───────────────────────────────────────────────────
     match /athleteAccess/{uid} {
