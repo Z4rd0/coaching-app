@@ -14,7 +14,7 @@
  *
  * Garmin data must never be used to train or evaluate AI models.
  */
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { getAdminDb } from "./firebase-admin";
 import { uidForGarminUser } from "./garmin-tokens";
 import {
@@ -28,9 +28,10 @@ import {
   runningSessionsOn,
   type DayLog,
   type GarminActivityKind,
+  type GarminActivity,
   type PushedActivity,
 } from "./garmin-activity";
-import type { Cycle } from "@/types";
+import type { Cycle, Lap } from "@/types";
 
 export const GARMIN_ACTIVITY_INBOX = "garminActivities";
 
@@ -177,6 +178,34 @@ async function logsOn(logsPath: string, date: string): Promise<DayLog[]> {
   });
 }
 
+/**
+ * Laps arriving for a run that already has a log (summary and details are
+ * pushed separately, in any order): added when the log has none. Laps are
+ * not an editable field, so nothing the athlete typed is overwritten.
+ * `garminOnly` limits it to logs this import wrote.
+ */
+async function attachLaps(
+  ref: DocumentReference,
+  activity: GarminActivity,
+  garminOnly: boolean
+): Promise<boolean> {
+  if (!activity.laps?.length) return false;
+  return getAdminDb().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const log = snap.data() as { laps?: Lap[]; source?: { provider?: string } };
+    if (log.laps?.length) return false;
+    if (garminOnly && log.source?.provider !== "garmin") return false;
+    tx.update(ref, { laps: activity.laps, lapsSource: "garmin" });
+    return true;
+  });
+}
+
+async function alreadyImported(ref: DocumentReference, activity: GarminActivity): Promise<Outcome> {
+  if (await attachLaps(ref, activity, true)) return { status: "done", reason: "laps_added", logPath: ref.path };
+  return { status: "duplicate", reason: "already_imported", duplicateOf: ref.path };
+}
+
 async function importActivity(rec: InboxRecord): Promise<Outcome> {
   const activity = rec.payload ? parseGarminActivity(rec.payload) : null;
   if (!activity) return { status: "invalid", reason: "missing_fields" };
@@ -190,12 +219,11 @@ async function importActivity(rec: InboxRecord): Promise<Outcome> {
   if (!owner) return { status: "no_owner", dropPayload: true };
 
   const logsPath = `coaches/${owner.coachId}/athletes/${owner.athleteId}/logs`;
-  const logRef = getAdminDb().collection(logsPath).doc(garminLogId(activity.summaryId));
-  // Already imported (e.g. a manual edit of a run we have): the athlete may
-  // have edited the log since, so it is never overwritten.
-  if ((await logRef.get()).exists) {
-    return { status: "duplicate", reason: "already_imported", duplicateOf: logRef.path };
-  }
+  const logRef = getAdminDb().collection(logsPath).doc(garminLogId(activity));
+  // Already imported (the summary, its details, or a manual edit of a run we
+  // have): the athlete may have edited the log since, so it is never
+  // overwritten; only missing laps are added.
+  if ((await logRef.get()).exists) return alreadyImported(logRef, activity);
 
   const date = activityLocalDate(activity);
   const [programs, sent, dayLogs] = await Promise.all([
@@ -206,7 +234,13 @@ async function importActivity(rec: InboxRecord): Promise<Outcome> {
   const candidates = programs.flatMap((p) => runningSessionsOn(p, date));
   const decision = decideImport(candidates, dayLogs, activity, sent);
   if (decision.action === "duplicate") {
-    return { status: "duplicate", reason: decision.reason, duplicateOf: `${logsPath}/${decision.logId}` };
+    const dupRef = getAdminDb().collection(logsPath).doc(decision.logId);
+    // The same planned session already logged by hand or from Strava: the
+    // run is the same, so its Garmin laps are worth having there.
+    if (decision.reason === "same_session" && (await attachLaps(dupRef, activity, false))) {
+      return { status: "duplicate", reason: "same_session_laps_added", duplicateOf: dupRef.path };
+    }
+    return { status: "duplicate", reason: decision.reason, duplicateOf: dupRef.path };
   }
 
   try {
@@ -217,7 +251,7 @@ async function importActivity(rec: InboxRecord): Promise<Outcome> {
     });
   } catch (err) {
     if (!isAlreadyExists(err)) throw err;
-    return { status: "duplicate", reason: "already_imported", duplicateOf: logRef.path };
+    return alreadyImported(logRef, activity);
   }
   return { status: "done", logPath: logRef.path, ...(decision.match ? {} : { reason: "free_run" }) };
 }
