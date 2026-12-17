@@ -59,6 +59,10 @@ export async function POST(req: NextRequest) {
       update.date = Timestamp.fromDate(new Date(patch.dateISO + "T12:00:00"));
     }
 
+    // An RPE imported from a device was a placeholder: once a person sets it,
+    // it is no longer pending.
+    if ("perceivedRPE" in update) update.rpePending = FieldValue.delete();
+
     if (Object.keys(update).length === 0) {
       return NextResponse.json({ error: "Niente da aggiornare" }, { status: 400 });
     }
