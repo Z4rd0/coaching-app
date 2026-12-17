@@ -99,6 +99,16 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
   a quel log. Meno di 2 giri → nessun giro. Limite: body > 4,5 MB (attività lunghissime)
   viene rifiutato da Vercel.
 
+- **Giri ↔ ripetute**: la seduta pianificata, espansa (riscaldamento, ripetuta k/n, recupero
+  k/n, defaticamento), è la sequenza di giri attesa. Stesso numero e giri compatibili → 1:1;
+  altrimenti allineamento su distanza/tempo (corsa interrotta, giro extra); se combacia meno
+  del 60% dei passi (es. autolap 1 km su ripetute) nessun abbinamento. Ogni giro salva una
+  copia del passo (`Lap.planned`), il log `lapMatch`. Nel dettaglio: colonna "Previsto",
+  passo colorato rispetto al target (±5 s), riepilogo ripetute (fatte, passo e FC medi).
+- **Nome allenamento sull'orologio**: riassume il lavoro (`45' Z2`, `3x10' Z3 rec 2'`,
+  `6x1000m @4:00 rec 1'30"`), senza riscaldamento e defaticamento; il titolo della seduta va
+  nella descrizione. Gli allenamenti già inviati si aggiornano al prossimo invio.
+
 ### Passi manuali
 1. Vercel → Environment Variables: `CRON_SECRET` (stringa casuale lunga). Senza, la cron è spenta.
 2. ~~`firebase deploy --only firestore:rules`~~ fatto il 17/12/2026 (regola `garminActivities`).
@@ -110,7 +120,7 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
    e controllo del log; in Firestore `garminActivities` lo stato di ogni push.
 
 ### Non ancora
-- Abbinamento giro ↔ ripetuta pianificata (`segmentLogs`), programmi di gruppo e feed del gruppo, avviso nel
+- `segmentLogs` per blocco, programmi di gruppo e feed del gruppo, avviso nel
   form manuale "già importata da Garmin", cancellazione di `garminActivities` alla
   deregistrazione, UI per confermare l'RPE (`rpePending`).
 
