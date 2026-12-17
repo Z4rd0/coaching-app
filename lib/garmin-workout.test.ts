@@ -10,6 +10,8 @@ import {
   sportLooksLikeRunning,
   workoutFingerprint,
   garminSyncState,
+  upcomingSessions,
+  autoSendFromDate,
   type GarminRepeatStep,
   type GarminWorkoutStep,
 } from "@/lib/garmin-workout";
@@ -428,5 +430,53 @@ describe("running-only fields", () => {
     const s = session([endurance({ format: "continuous", steps: [{ reps: 1, work: { durationSec: 1800, targetHR: "Z2" } }] })]);
     expect(sessionToGarminWorkout(s, {}).ok).toBe(false);
     expect(sessionToGarminWorkout({ ...s, sport: "running" }, {}).ok).toBe(true);
+  });
+});
+
+describe("automatic send window", () => {
+  const run = (id: string, dayOfWeek: number, extra: Partial<Session> = {}) =>
+    session([endurance({ format: "continuous", steps: [{ reps: 1, work: { durationSec: 1800 } }] })], {
+      id,
+      dayOfWeek,
+      ...extra,
+    });
+  const strength = (id: string, dayOfWeek: number): Session => ({
+    ...session([{ id: "x", kind: "strength", exercises: [] } as unknown as Segment], { id, dayOfWeek }),
+    type: "strength",
+  });
+  // Week 1 starts Mon 14 Dec 2026, week 2 Mon 21 Dec.
+  const program = {
+    startDate: "2026-12-14",
+    cycles: [
+      {
+        cycleNumber: 1,
+        weeks: [
+          { weekNumber: 1, sessions: [run("mon", 0), run("thu", 3), strength("fri-str", 4), run("sun", 6)] },
+          { weekNumber: 2, sessions: [run("w2-tue", 1), run("w2-thu", 3), run("pinned", 0, { scheduledDate: "2026-12-30" })] },
+        ],
+      },
+    ] as Cycle[],
+  };
+
+  it("takes endurance sessions from today for 7 days, sorted, past and strength left out", () => {
+    expect(upcomingSessions(program, "2026-12-17")).toEqual([
+      { sessionId: "thu", date: "2026-12-17" },
+      { sessionId: "sun", date: "2026-12-20" },
+      { sessionId: "w2-tue", date: "2026-12-22" },
+    ]);
+  });
+
+  it("honours pinned dates and the window size", () => {
+    expect(upcomingSessions(program, "2026-12-24", 7).map((s) => s.sessionId)).toEqual(["w2-thu", "pinned"]);
+    expect(upcomingSessions(program, "2026-12-17", 1).map((s) => s.sessionId)).toEqual(["thu"]);
+    expect(upcomingSessions(program, "nope")).toEqual([]);
+  });
+
+  it("trusts the client's today only within a day of the server's", () => {
+    const now = new Date("2026-12-17T23:30:00Z");
+    expect(autoSendFromDate("2026-12-18", now)).toBe("2026-12-18");
+    expect(autoSendFromDate("2026-12-16", now)).toBe("2026-12-16");
+    expect(autoSendFromDate("2026-12-25", now)).toBe("2026-12-17");
+    expect(autoSendFromDate(undefined, now)).toBe("2026-12-17");
   });
 });

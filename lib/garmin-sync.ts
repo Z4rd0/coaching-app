@@ -19,6 +19,7 @@ import {
   createGarminWorkout,
   deleteGarminSchedule,
   deleteGarminWorkout,
+  garminErrorMessage,
   updateGarminSchedule,
   updateGarminWorkout,
 } from "./garmin-training";
@@ -26,6 +27,7 @@ import {
   findSession,
   sessionDateISO,
   sessionToGarminWorkout,
+  upcomingSessions,
   workoutFingerprint,
   type GarminWorkoutSync,
 } from "./garmin-workout";
@@ -227,6 +229,71 @@ export async function pushSessionToGarmin(
   } finally {
     await unlock(ref);
   }
+}
+
+export interface UpcomingResult {
+  /** Why nothing was attempted, when nothing was. */
+  skipped?: "inactive" | "not_connected" | "no_permission";
+  sent: { sessionId: string; date: string; status: PushResult["status"] }[];
+  failed: { sessionId: string; date: string; error: string; errors?: string[] }[];
+}
+
+/** Garmin failures after which every further call would fail the same way. */
+const fatal = (err: unknown) =>
+  err instanceof GarminApiError && ["rate_limit", "unauthorized", "permission"].includes(err.kind);
+
+/**
+ * Automatic send: every endurance session of `programId` dated from `from`
+ * for AUTO_SEND_DAYS days goes to Garmin (created, updated or left alone when
+ * unchanged — unchanged costs no Garmin call). Only for the program the
+ * athlete is following: the active one, not paused or completed. Library
+ * programs are templates, so for the coach's own training only the active
+ * one counts.
+ *
+ * Not connected / no permission is not an error here: the coach saved a
+ * program, and Garmin is an extra.
+ */
+export async function pushUpcomingToGarmin(
+  a: AthleteRef,
+  programId: string,
+  from: string
+): Promise<UpcomingResult> {
+  const result: UpcomingResult = { sent: [], failed: [] };
+  const snap = await getAdminDb().doc(programPath(a, programId)).get();
+  if (!snap.exists) throw new GarminSyncError("not_found", "Programma non trovato.");
+  const program = snap.data() as AthleteProgram & { isActive?: boolean };
+  if (!program.isActive || (program.status && program.status !== "active")) {
+    return { ...result, skipped: "inactive" };
+  }
+
+  try {
+    await assertCanImport(a.athleteUid);
+  } catch (err) {
+    if (err instanceof GarminSyncError && (err.code === "not_connected" || err.code === "no_permission")) {
+      return { ...result, skipped: err.code };
+    }
+    throw err;
+  }
+
+  for (const { sessionId, date } of upcomingSessions(program, from)) {
+    try {
+      const res = await pushSessionToGarmin(a, programId, sessionId);
+      result.sent.push({ sessionId, date, status: res.status });
+    } catch (err) {
+      if (err instanceof GarminSyncError) {
+        result.failed.push({ sessionId, date, error: err.message, ...(err.errors.length ? { errors: err.errors } : {}) });
+        continue;
+      }
+      if (err instanceof GarminApiError) {
+        console.error("garmin auto-send failed for", sessionId, err.message);
+        result.failed.push({ sessionId, date, error: garminErrorMessage(err) });
+        if (fatal(err)) throw err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  return result;
 }
 
 /**
