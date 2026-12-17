@@ -7,6 +7,8 @@ import {
   paceToSpeed,
   sessionDateISO,
   sessionToGarminWorkout,
+  workoutSummary,
+  garminWorkoutName,
   sportLooksLikeRunning,
   workoutFingerprint,
   garminSyncState,
@@ -123,7 +125,9 @@ describe("sessionToGarminWorkout", () => {
     const steps = r.workout.segments[0].steps;
     expect(r.workout.sport).toBe("RUNNING");
     expect(r.workout.segments[0].sport).toBe("RUNNING");
-    expect(r.workout.workoutName).toBe("Ripetute 1000");
+    // The name is the work; the title moves to the description.
+    expect(r.workout.workoutName).toBe("5x1000m @4:00 rec 2'");
+    expect(r.workout.description).toMatch(/^Ripetute 1000/);
     expect(r.workout.workoutProvider).toBe("Coaching App");
     expect(steps).toHaveLength(3);
 
@@ -239,7 +243,7 @@ describe("sessionToGarminWorkout", () => {
         { notes: "Gara simulata" }
       )
     );
-    expect(r.workout.description).toBe("Gara simulata — Terreno pianeggiante");
+    expect(r.workout.description).toBe("Ripetute 1000 — Gara simulata — Terreno pianeggiante");
     expect(r.workout.segments[0].steps[1]).toMatchObject({
       intensity: "REST",
       durationType: "TIME",
@@ -260,7 +264,7 @@ describe("sessionToGarminWorkout", () => {
     expect(rep.repeatValue).toBe(6);
     // Session title/notes go on the workout, not repeated on the first step.
     expect(rep.steps[0].description).toBeNull();
-    expect(r.workout.description).toBe("Recuperi attivi");
+    expect(r.workout.description).toBe("Ripetute 1000 — Recuperi attivi");
   });
 
   it("turns a stepless continuous run into one timed step", () => {
@@ -478,5 +482,51 @@ describe("automatic send window", () => {
     expect(autoSendFromDate("2026-12-16", now)).toBe("2026-12-16");
     expect(autoSendFromDate("2026-12-25", now)).toBe("2026-12-17");
     expect(autoSendFromDate(undefined, now)).toBe("2026-12-17");
+  });
+});
+
+describe("workoutSummary", () => {
+  const run = (steps: EnduranceSegment["steps"], p: Partial<EnduranceSegment> = {}): EnduranceSegment => ({
+    id: Math.random().toString(36).slice(2),
+    kind: "endurance",
+    format: "intervals",
+    steps,
+    ...p,
+  });
+  const s = (segments: Segment[], extra: Partial<Session> = {}): Session =>
+    ({ id: "x", dayOfWeek: 0, type: "cardio", sport: "running", title: "Corsa", exercises: [], targetRPE: 5, durationMin: 45, notes: "", segments, ...extra }) as Session;
+
+  it("names an easy run by time and zone", () => {
+    expect(workoutSummary(s([run([{ reps: 1, work: { durationSec: 2700, targetHR: "Z2" } }], { format: "continuous" })]))).toBe("45' Z2");
+  });
+
+  it("names a plain continuous run from the session duration", () => {
+    expect(workoutSummary(s([run([], { format: "continuous" })], { durationMin: 50 }))).toBe("50'");
+  });
+
+  it("names reps and leaves out warm-up and cool-down", () => {
+    const sess = s([
+      run([{ reps: 1, work: { durationSec: 900, targetHR: "Z1" } }], { purpose: "warmup" }),
+      run([{ reps: 3, work: { durationSec: 600, targetHR: "zona 3" }, recovery: { durationSec: 120, kind: "jog" } }]),
+      run([{ reps: 1, work: { durationSec: 600 } }], { purpose: "cooldown" }),
+    ]);
+    expect(workoutSummary(sess)).toBe("3x10' Z3 rec 2'");
+  });
+
+  it("joins several main parts and formats distances and paces", () => {
+    const sess = s([
+      run([
+        { reps: 6, work: { distanceM: 1000, targetPace: "4:00/km" }, recovery: { durationSec: 90 } },
+        { reps: 1, work: { distanceM: 2500, targetPace: "4:30 min/km" } },
+      ]),
+    ]);
+    expect(workoutSummary(sess)).toBe("6x1000m @4:00 rec 1'30\" + 2,5km @4:30");
+  });
+
+  it("falls back to the title, then to Corsa, and caps the length", () => {
+    expect(garminWorkoutName(s([], { title: "Lungo collinare", durationMin: 0 }))).toBe("Lungo collinare");
+    expect(garminWorkoutName(s([], { title: "", durationMin: 0 }))).toBe("Corsa");
+    const long = s([run(Array.from({ length: 12 }, () => ({ reps: 10, work: { distanceM: 400, targetPace: "3:30/km" }, recovery: { durationSec: 60 } })))]);
+    expect(garminWorkoutName(long).length).toBeLessThanOrEqual(80);
   });
 });

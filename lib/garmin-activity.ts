@@ -13,7 +13,7 @@
  * (or in the log it produces) is sent to an AI service.
  */
 import { normalizeSession } from "./segments";
-import { sessionDateISO } from "./garmin-workout";
+import { garminWorkoutName, sessionDateISO } from "./garmin-workout";
 import { matchLapsToPlan } from "./lap-matching";
 import type { CardioLog, Cycle, Lap, LogSource, Session, WorkoutLog } from "@/types";
 
@@ -371,8 +371,9 @@ const sameText = (a?: string, b?: string) =>
 
 /**
  * Which candidate the run fulfils. One candidate → that one. Several → the
- * one sent to Garmin for that day, then the one whose title is the activity
- * name (Garmin may name the activity after the workout), then the closest
+ * one sent to Garmin for that day, then the one whose title or Garmin
+ * workout name is the activity name (the watch names the activity after the
+ * workout it ran), then the closest
  * planned duration.
  */
 export function pickSession(
@@ -382,7 +383,10 @@ export function pickSession(
 ): CandidateSession | null {
   if (candidates.length <= 1) return candidates[0] ?? null;
   const score = (c: CandidateSession) =>
-    (sentToGarmin.has(c.sessionId) ? 2 : 0) + (sameText(c.session.title, activity.activityName) ? 4 : 0);
+    (sentToGarmin.has(c.sessionId) ? 2 : 0) +
+    (sameText(c.session.title, activity.activityName) || sameText(garminWorkoutName(c.session), activity.activityName)
+      ? 4
+      : 0);
   const gap = (c: CandidateSession) =>
     Math.abs((c.session.durationMin || 0) * 60 - activity.durationInSeconds);
   return [...candidates].sort((a, b) => score(b) - score(a) || gap(a) - gap(b))[0];
