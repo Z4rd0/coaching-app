@@ -90,18 +90,27 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
   - deduplica con Strava/Tredict/manuali (che non salvano id attività): log non-Garmin dello
     stesso giorno con la stessa seduta, o log cardio libero con durata entro ±15% → `duplicate`.
 
+- **Giri** (Activity Details, lista `activityDetails` sullo stesso webhook): il webhook calcola
+  subito i giri dai campioni (`lapsFromDetails`: distanza e tempo timer per giro, passo, FC
+  media/max pesata sul tempo, cadenza) e salva nella inbox solo riepilogo + giri, mai campioni
+  né GPS. Summary e details arrivano in ordine qualsiasi: il log è `garmin_{activityId}`, chi
+  arriva prima lo crea, chi arriva dopo aggiunge i giri se mancano (`lapsSource: "garmin"`).
+  Se la seduta era già registrata a mano/da Strava senza giri, i giri Garmin vengono aggiunti
+  a quel log. Meno di 2 giri → nessun giro. Limite: body > 4,5 MB (attività lunghissime)
+  viene rifiutato da Vercel.
+
 ### Passi manuali
 1. Vercel → Environment Variables: `CRON_SECRET` (stringa casuale lunga). Senza, la cron è spenta.
-2. `firebase deploy --only firestore:rules` (regola `garminActivities`).
+2. ~~`firebase deploy --only firestore:rules`~~ fatto il 17/12/2026 (regola `garminActivities`).
 3. API Configuration Tool (https://apis.garmin.com/tools/endpoints, login con client ID/secret):
-   per **Activities** e **Manually Updated Activities** spuntare *Enabled*, modalità push,
-   URL `https://coaching-app-dun.vercel.app/api/garmin/webhook/activities`. Lasciare spenti
-   Activity Details, Activity Files e Move IQ (non gestiti).
+   per **Activities**, **Manually Updated Activities** e **Activity Details** spuntare
+   *Enabled*, modalità push, URL `https://coaching-app-dun.vercel.app/api/garmin/webhook/activities`
+   (lo stesso per tutti e tre). Lasciare spenti Activity Files e Move IQ (non gestiti).
 4. Prova: corsa vera (o attività manuale su Garmin Connect, o il Data Generator degli API tools)
    e controllo del log; in Firestore `garminActivities` lo stato di ogni push.
 
 ### Non ancora
-- Giri (servirebbero gli Activity Details), programmi di gruppo e feed del gruppo, avviso nel
+- Abbinamento giro ↔ ripetuta pianificata (`segmentLogs`), programmi di gruppo e feed del gruppo, avviso nel
   form manuale "già importata da Garmin", cancellazione di `garminActivities` alla
   deregistrazione, UI per confermare l'RPE (`rpePending`).
 
