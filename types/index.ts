@@ -448,7 +448,24 @@ export interface WorkoutLog {
    *  be present. Optional because logs written before this field exists don't
    *  have it — read it as `sessionType ?? plannedSession?.type`. */
   sessionType?: SessionType;
+  /** Set when the log was created automatically from a device service
+   *  (today: Garmin Activity API push). Absent on logs typed in the app. */
+  source?: LogSource;
+  /** True when `perceivedRPE` is a placeholder (the device gives none): the
+   *  athlete still has to confirm it. */
+  rpePending?: boolean;
   createdAt: Timestamp;
+}
+
+/** Where an automatically imported log came from. Garmin data must never be
+ *  used to train or evaluate AI models. */
+export interface LogSource {
+  provider: "garmin";
+  /** Garmin summary id: one log per summary (the log id is derived from it). */
+  summaryId: string;
+  activityId?: string;
+  activityName?: string;
+  deviceName?: string;
 }
 
 // ─── UI helpers ───────────────────────────────────────────────────────────────

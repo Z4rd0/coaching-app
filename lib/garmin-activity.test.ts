@@ -1,0 +1,347 @@
+import { describe, it, expect } from "vitest";
+import type { Cycle, EnduranceSegment, Session } from "@/types";
+import {
+  activityLocalDate,
+  activityToCardioLog,
+  buildGarminLog,
+  decideImport,
+  extractPushedActivities,
+  garminLogId,
+  inboxDocId,
+  isImportableRun,
+  parseGarminActivity,
+  pickSession,
+  runningSessionsOn,
+  speedToPaceString,
+  DEFAULT_IMPORT_RPE,
+  type CandidateSession,
+  type DayLog,
+  type GarminActivity,
+} from "@/lib/garmin-activity";
+
+// 2026-12-15 07:00 UTC = 08:00 in Rome (offset +3600).
+const START = Date.UTC(2026, 11, 15, 7, 0, 0) / 1000;
+
+function activity(extra: Partial<GarminActivity> = {}): GarminActivity {
+  return {
+    summaryId: "s-1",
+    activityType: "RUNNING",
+    startTimeInSeconds: START,
+    startTimeOffsetInSeconds: 3600,
+    durationInSeconds: 45 * 60,
+    ...extra,
+  };
+}
+
+const run: EnduranceSegment = { id: "e", kind: "endurance", format: "continuous", steps: [] };
+
+function session(id: string, extra: Partial<Session> = {}): Session {
+  return {
+    id,
+    dayOfWeek: 1, // Tuesday (0 = Monday)
+    type: "cardio",
+    sport: "running",
+    title: "Corsa facile",
+    exercises: [],
+    targetRPE: 4,
+    durationMin: 45,
+    notes: "",
+    segments: [run],
+    ...extra,
+  };
+}
+
+/** Program starting Monday 2026-12-14: dayOfWeek 1 of week 1 is 2026-12-15. */
+function program(sessions: Session[], id = "p1"): { id: string; startDate: string; cycles: Cycle[] } {
+  return {
+    id,
+    startDate: "2026-12-14",
+    cycles: [{ name: "C1", weeks: [{ weekNumber: 1, sessions }] } as unknown as Cycle],
+  };
+}
+
+const cand = (s: Session, programId = "p1"): CandidateSession => ({ programId, sessionId: s.id!, session: s });
+const none = new Set<string>();
+
+describe("extractPushedActivities", () => {
+  it("reads both lists and keeps the raw item", () => {
+    const body = {
+      activities: [{ userId: "u1", summaryId: "a", activityType: "RUNNING" }],
+      manuallyUpdatedActivities: [{ userId: "u1", summaryId: 42 }],
+    };
+    const out = extractPushedActivities(body);
+    expect(out.map((o) => [o.kind, o.garminUserId, o.summaryId])).toEqual([
+      ["activities", "u1", "a"],
+      ["manuallyUpdatedActivities", "u1", "42"],
+    ]);
+    expect(out[0].raw).toBe(body.activities[0]);
+  });
+
+  it("drops items without userId or summaryId, and non-objects", () => {
+    expect(
+      extractPushedActivities({ activities: [{ summaryId: "a" }, { userId: "u" }, "x", null] })
+    ).toEqual([]);
+    expect(extractPushedActivities(null)).toEqual([]);
+    expect(extractPushedActivities({ deregistrations: [{ userId: "u" }] })).toEqual([]);
+  });
+});
+
+describe("ids", () => {
+  it("keeps kinds apart in the inbox and strips slashes", () => {
+    expect(inboxDocId("activities", "1")).not.toBe(inboxDocId("manuallyUpdatedActivities", "1"));
+    expect(inboxDocId("activities", "a/b")).toBe("activities:a_b");
+    expect(garminLogId("a/b")).toBe("garmin_a_b");
+  });
+});
+
+describe("parseGarminActivity", () => {
+  it("parses the documented example shape", () => {
+    const a = parseGarminActivity({
+      userId: "u",
+      summaryId: "5001968355",
+      activityId: 5001968355,
+      activityType: "running",
+      activityName: "Morning Run",
+      startTimeInSeconds: 1452470400,
+      startTimeOffsetInSeconds: -21600,
+      durationInSeconds: 2700,
+      distanceInMeters: 9000.4,
+      averageSpeedInMetersPerSecond: 3.333,
+      averageHeartRateInBeatsPerMinute: 150,
+      maxHeartRateInBeatsPerMinute: 171.0,
+      activeKilocalories: 520,
+      deviceName: "Forerunner 965",
+    });
+    expect(a).toMatchObject({
+      summaryId: "5001968355",
+      activityId: "5001968355",
+      activityType: "RUNNING",
+      startTimeOffsetInSeconds: -21600,
+      durationInSeconds: 2700,
+      deviceName: "Forerunner 965",
+    });
+    expect(a).not.toHaveProperty("isParent");
+  });
+
+  it("needs id, type, start and duration; offset defaults to 0", () => {
+    expect(parseGarminActivity({ summaryId: "a", activityType: "RUNNING", startTimeInSeconds: 1 })).toBeNull();
+    expect(
+      parseGarminActivity({ summaryId: "a", activityType: "RUNNING", startTimeInSeconds: 1, durationInSeconds: 60 })
+        ?.startTimeOffsetInSeconds
+    ).toBe(0);
+  });
+});
+
+describe("isImportableRun", () => {
+  it("accepts the running family only", () => {
+    for (const t of ["RUNNING", "TRAIL_RUNNING", "TREADMILL_RUNNING", "TRACK_RUNNING", "VIRTUAL_RUN"]) {
+      expect(isImportableRun(activity({ activityType: t }))).toBe(true);
+    }
+    for (const t of ["CYCLING", "WALKING", "STRENGTH_TRAINING", "MULTI_SPORT"]) {
+      expect(isImportableRun(activity({ activityType: t }))).toBe(false);
+    }
+  });
+
+  it("skips multisport parents and empty runs", () => {
+    expect(isImportableRun(activity({ isParent: true }))).toBe(false);
+    expect(isImportableRun(activity({ durationInSeconds: 0 }))).toBe(false);
+  });
+});
+
+describe("activityLocalDate", () => {
+  it("uses the device offset, not UTC", () => {
+    // 23:30 UTC on the 14th is 00:30 on the 15th in Rome…
+    const lateUtc = Date.UTC(2026, 11, 14, 23, 30) / 1000;
+    expect(activityLocalDate({ startTimeInSeconds: lateUtc, startTimeOffsetInSeconds: 3600 })).toBe("2026-12-15");
+    // …and still the 14th in New York.
+    expect(activityLocalDate({ startTimeInSeconds: lateUtc, startTimeOffsetInSeconds: -5 * 3600 })).toBe(
+      "2026-12-14"
+    );
+  });
+});
+
+describe("speedToPaceString", () => {
+  it("formats min:ss per km without a :60 carry bug", () => {
+    expect(speedToPaceString(1000 / 300)).toBe("5:00");
+    expect(speedToPaceString(1000 / 299.6)).toBe("5:00");
+    expect(speedToPaceString(1000 / 359.6)).toBe("6:00");
+    expect(speedToPaceString(2.888999938964844)).toBe("5:46");
+  });
+
+  it("returns nothing for zero, negative or walking-slow speeds", () => {
+    expect(speedToPaceString(0)).toBeUndefined();
+    expect(speedToPaceString(-1)).toBeUndefined();
+    expect(speedToPaceString(0.2)).toBeUndefined();
+    expect(speedToPaceString(undefined)).toBeUndefined();
+  });
+});
+
+describe("activityToCardioLog", () => {
+  it("rounds what Garmin measured and omits what it didn't", () => {
+    expect(
+      activityToCardioLog(
+        activity({
+          distanceInMeters: 10012.6,
+          averageSpeedInMetersPerSecond: 1000 / 270,
+          averageHeartRateInBeatsPerMinute: 149.6,
+          maxHeartRateInBeatsPerMinute: 171.2,
+          activeKilocalories: 612.4,
+        })
+      )
+    ).toEqual({ distanceMeters: 10013, avgPaceMinPerKm: "4:30", avgHeartRate: 150, maxHeartRate: 171, calories: 612 });
+    expect(activityToCardioLog(activity())).toEqual({});
+  });
+});
+
+describe("runningSessionsOn", () => {
+  it("finds endurance sessions on that date, dated by weekday or pinned", () => {
+    const tue = session("tue");
+    const pinned = session("pinned", { dayOfWeek: 4, scheduledDate: "2026-12-15" });
+    const thu = session("thu", { dayOfWeek: 3 });
+    const strength = session("gym", { type: "strength", sport: undefined, segments: [] });
+    const rest = session("rest", { type: "rest" });
+    const noId = session("x", { id: undefined });
+    const found = runningSessionsOn(program([tue, pinned, thu, strength, rest, noId]), "2026-12-15");
+    expect(found.map((c) => c.sessionId)).toEqual(["tue", "pinned"]);
+    expect(found[0].programId).toBe("p1");
+  });
+
+  it("finds nothing without a start date (sessions can't be dated)", () => {
+    const p = { ...program([session("tue")]), startDate: undefined };
+    expect(runningSessionsOn(p, "2026-12-15")).toEqual([]);
+  });
+});
+
+describe("pickSession", () => {
+  const easy = cand(session("easy", { title: "Corsa facile", durationMin: 40 }));
+  const reps = cand(session("reps", { title: "Ripetute 6x1000", durationMin: 70 }));
+
+  it("takes the only candidate, or none", () => {
+    expect(pickSession([easy], activity(), none)).toBe(easy);
+    expect(pickSession([], activity(), none)).toBeNull();
+  });
+
+  it("prefers the activity name, then what was sent to Garmin, then duration", () => {
+    const a = activity({ durationInSeconds: 40 * 60, activityName: "ripetute 6x1000 " });
+    expect(pickSession([easy, reps], a, none)).toBe(reps);
+    expect(pickSession([easy, reps], activity({ durationInSeconds: 40 * 60 }), new Set(["reps"]))).toBe(reps);
+    expect(pickSession([easy, reps], activity({ durationInSeconds: 68 * 60 }), none)).toBe(reps);
+    expect(pickSession([easy, reps], activity({ durationInSeconds: 38 * 60 }), none)).toBe(easy);
+  });
+});
+
+describe("decideImport", () => {
+  const s1 = cand(session("s1", { durationMin: 45 }));
+  const s2 = cand(session("s2", { durationMin: 30 }));
+
+  it("creates a log linked to the planned session", () => {
+    expect(decideImport([s1], [], activity(), none)).toEqual({ action: "create", match: s1 });
+  });
+
+  it("creates a free log when nothing is planned", () => {
+    expect(decideImport([], [], activity(), none)).toEqual({ action: "create", match: null });
+  });
+
+  it("is a duplicate of a Strava/manual log of the same session", () => {
+    const logs: DayLog[] = [{ id: "L1", sessionId: "s1", sessionType: "cardio", actualDurationMin: 50 }];
+    expect(decideImport([s1], logs, activity(), none)).toEqual({
+      action: "duplicate",
+      logId: "L1",
+      reason: "same_session",
+    });
+  });
+
+  it("is a duplicate of a free cardio log of similar duration (e.g. imported from Strava)", () => {
+    const logs: DayLog[] = [{ id: "L2", sessionType: "cardio", actualDurationMin: 41 }];
+    expect(decideImport([s1], logs, activity(), none)).toMatchObject({ action: "duplicate", logId: "L2" });
+    expect(decideImport([], logs, activity(), none)).toMatchObject({ action: "duplicate", logId: "L2" });
+  });
+
+  it("is not a duplicate of a free log of a different length or kind", () => {
+    const logs: DayLog[] = [
+      { id: "short", sessionType: "cardio", actualDurationMin: 20 },
+      { id: "gym", sessionType: "strength", actualDurationMin: 45 },
+    ];
+    expect(decideImport([], logs, activity(), none)).toEqual({ action: "create", match: null });
+  });
+
+  it("fills the session not logged yet on a double-session day", () => {
+    const logs: DayLog[] = [{ id: "g1", sessionId: "s1", provider: "garmin", actualDurationMin: 45 }];
+    expect(decideImport([s1, s2], logs, activity({ durationInSeconds: 45 * 60 }), none)).toEqual({
+      action: "create",
+      match: s2,
+    });
+  });
+
+  it("a second Garmin run on a session a Garmin run already fulfilled becomes a free log", () => {
+    const logs: DayLog[] = [{ id: "g1", sessionId: "s1", provider: "garmin", actualDurationMin: 45 }];
+    expect(decideImport([s1], logs, activity(), none)).toEqual({ action: "create", match: null });
+  });
+
+  it("never treats a Garmin free log as the same run", () => {
+    const logs: DayLog[] = [{ id: "g1", provider: "garmin", sessionType: "cardio", actualDurationMin: 45 }];
+    expect(decideImport([], logs, activity(), none)).toEqual({ action: "create", match: null });
+  });
+});
+
+describe("buildGarminLog", () => {
+  const full = activity({
+    activityId: "99",
+    activityName: "Corsa facile",
+    deviceName: "Forerunner 965",
+    distanceInMeters: 9000,
+    averageSpeedInMetersPerSecond: 1000 / 300,
+    averageHeartRateInBeatsPerMinute: 140,
+  });
+
+  it("links the planned session and uses its target RPE as a pending placeholder", () => {
+    const s = session("s1", { targetRPE: 4, dayOfWeek: 1 });
+    const log = buildGarminLog(full, cand(s), "athlete");
+    expect(log).toMatchObject({
+      programId: "p1",
+      sessionRef: { sessionId: "s1", dayOfWeek: 1 },
+      plannedSession: s,
+      actualDurationMin: 45,
+      perceivedRPE: 4,
+      rpePending: true,
+      mood: 3,
+      energyLevel: 3,
+      notes: "",
+      writtenBy: "athlete",
+      sessionType: "cardio",
+      cardioLog: { distanceMeters: 9000, avgPaceMinPerKm: "5:00", avgHeartRate: 140 },
+      source: {
+        provider: "garmin",
+        summaryId: "s-1",
+        activityId: "99",
+        activityName: "Corsa facile",
+        deviceName: "Forerunner 965",
+      },
+    });
+  });
+
+  it("free run: no session fields, default RPE, written by the coach for their own training", () => {
+    const log = buildGarminLog(activity(), null, "coach");
+    expect(log).not.toHaveProperty("programId");
+    expect(log).not.toHaveProperty("sessionRef");
+    expect(log).not.toHaveProperty("plannedSession");
+    expect(log).not.toHaveProperty("cardioLog");
+    expect(log.perceivedRPE).toBe(DEFAULT_IMPORT_RPE);
+    expect(log.sessionType).toBe("cardio");
+    expect(log.writtenBy).toBe("coach");
+    expect(log.source).toEqual({ provider: "garmin", summaryId: "s-1" });
+  });
+
+  it("falls back to the default RPE when the target is out of range", () => {
+    expect(buildGarminLog(activity(), cand(session("s", { targetRPE: 0 })), "athlete").perceivedRPE).toBe(
+      DEFAULT_IMPORT_RPE
+    );
+  });
+
+  it("contains no undefined values (Firestore Admin rejects them)", () => {
+    const hasUndefined = (v: unknown): boolean =>
+      v === undefined || (!!v && typeof v === "object" && Object.values(v).some(hasUndefined));
+    expect(hasUndefined(buildGarminLog(activity(), null, "athlete"))).toBe(false);
+    expect(hasUndefined(buildGarminLog(full, cand(session("s1")), "athlete"))).toBe(false);
+  });
+});
