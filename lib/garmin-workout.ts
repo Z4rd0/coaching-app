@@ -22,6 +22,7 @@ import type {
   CardioInterval,
   CardioIntervalStep,
   Cycle,
+  EnduranceSegment,
   Segment,
   SegmentPurpose,
   Session,
@@ -434,12 +435,15 @@ export function sessionToGarminWorkout(
   }
   if (ctx.errors.length) return { ok: false, errors: ctx.errors };
 
-  const description = joinText(session.notes, ...notes);
+  // The title moves to the description when the name is the work summary.
+  const name = garminWorkoutName(session);
+  const title = session.title?.trim();
+  const description = joinText(title && title !== name ? title : undefined, session.notes, ...notes);
   return {
     ok: true,
     stepCount: ctx.order,
     workout: {
-      workoutName: truncate(session.title?.trim() || "Corsa", WORKOUT_NAME_MAX),
+      workoutName: name,
       description: description ? truncate(description, WORKOUT_DESCRIPTION_MAX) : null,
       sport: "RUNNING",
       workoutProvider: GARMIN_PROVIDER,
@@ -456,6 +460,67 @@ export function sessionToGarminWorkout(
       ],
     },
   };
+}
+
+// ─── Workout name ─────────────────────────────────────────────────────────────
+
+/** "45'", "1'30\"", "400m", "1000m", "10km", "2,5km". */
+function shortAmount(step: CardioIntervalStep): string {
+  if (step.distanceM && step.distanceM > 0) {
+    const d = step.distanceM;
+    return d >= 2000 ? `${(d / 1000).toLocaleString("it-IT", { maximumFractionDigits: 2 })}km` : `${d}m`;
+  }
+  if (step.durationSec && step.durationSec > 0) return fmtDuration(Math.round(step.durationSec));
+  return "";
+}
+
+/** "Z3", "150-160", "@4:00": what the step should feel like. */
+function shortIntensity(step: CardioIntervalStep): string {
+  const parts: string[] = [];
+  if (step.targetHR?.trim()) {
+    const hr = parseHeartRate(step.targetHR);
+    parts.push(hr && "zone" in hr ? `Z${hr.zone}` : step.targetHR.trim());
+  }
+  if (step.targetPace?.trim()) parts.push(`@${step.targetPace.trim().replace(/\s*(min)?\s*\/\s*km$/i, "")}`);
+  if (step.untilHrBelow) parts.push(`fino FC<${step.untilHrBelow}`);
+  return parts.join(" ");
+}
+
+function shortStep(step: CardioIntervalStep): string {
+  return [shortAmount(step), shortIntensity(step)].filter(Boolean).join(" ");
+}
+
+function shortInterval(iv: CardioInterval): string {
+  const work = shortStep(iv.work);
+  if (!work) return "";
+  if (!(Number.isInteger(iv.reps) && iv.reps > 1)) return work;
+  const rec = iv.recovery ? shortAmount(iv.recovery) : "";
+  return `${iv.reps}x${work}${rec ? ` rec ${rec}` : ""}`;
+}
+
+/**
+ * The work at a glance, for the watch: "45' Z2", "3x10' Z3 rec 2'",
+ * "6x1000m @4:00 rec 1'30\"". Warm-up and cool-down are left out when there
+ * is a main part. Empty when the session has nothing to summarize.
+ */
+export function workoutSummary(session: Session): string {
+  const runs = normalizeSession(session).filter((s): s is EnduranceSegment => s.kind === "endurance");
+  const describe = (segs: EnduranceSegment[]) =>
+    segs.flatMap((seg) =>
+      seg.steps.length === 0
+        ? runs.length === 1 && session.durationMin > 0
+          ? [`${Math.round(session.durationMin)}'`]
+          : []
+        : seg.steps.map(shortInterval).filter(Boolean)
+    );
+  const main = runs.filter((s) => s.purpose !== "warmup" && s.purpose !== "cooldown");
+  return describe(main.length ? main : runs).join(" + ");
+}
+
+/** The name the watch shows: the work summary, else the session title. */
+export function garminWorkoutName(session: Session): string {
+  const name = workoutSummary(session) || session.title?.trim() || "Corsa";
+  return name.length > WORKOUT_NAME_MAX ? `${name.slice(0, WORKOUT_NAME_MAX - 1)}…` : name;
 }
 
 // ─── Scheduling ───────────────────────────────────────────────────────────────

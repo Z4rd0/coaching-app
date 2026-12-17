@@ -64,10 +64,69 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
   numero nudo, stringa o `{ scheduleId }`.
 - Programmi di gruppo: non gestiti (invio per singolo atleta).
 
+## Fatto (branch `feat/garmin-activity-api`): corse dal Garmin → log
+- Notifica **push** (Starter non ha ping/pull): il riepilogo attività arriva nel corpo del POST,
+  nessuna chiamata API né token. Il riepilogo **non contiene workoutId**.
+- `POST /api/garmin/webhook/activities` (liste `activities` e `manuallyUpdatedActivities`):
+  controlla `garmin-client-id`, salva ogni voce grezza in `garminActivities/{kind}:{summaryId}`
+  (`create`, status `pending`; server-only nelle rules) e risponde 200. Solo un salvataggio
+  fallito risponde 500, così Garmin riconsegna. L'elaborazione parte dopo la risposta
+  (`waitUntil` di `@vercel/functions`, `maxDuration` 60 s).
+- `GET /api/garmin/activities/process`: cron Vercel giornaliera (`vercel.json`, 04:30 UTC),
+  protetta da `CRON_SECRET`, riprende `pending`/`processing` scaduti/`error`; dopo 5 tentativi `failed`.
+- `lib/garmin-activity.ts` (puro, testato) + `lib/garmin-activity-sync.ts` (Firestore):
+  - solo tipi corsa (Appendix A: RUNNING, TRAIL_RUNNING, TREADMILL_RUNNING, …), no parent
+    multisport; il resto `ignored` e il payload viene cancellato (anche `unknown_user`/`no_owner`);
+  - `garminUsers/{userId}` → uid → `athleteAccess/{uid}` (atleta) o `coaches/{uid}`
+    ("Il mio allenamento", log in `coaches/{uid}/athletes/{uid}/logs`);
+  - giorno locale = `startTimeInSeconds + startTimeOffsetInSeconds`;
+  - seduta: sedute endurance del programma attivo (atleta, o libreria del coach) con quella
+    data; con più candidate vince quella inviata a Garmin quel giorno (`garminWorkouts`), poi
+    titolo = `activityName`, poi durata più vicina; nessuna → log libero cardio;
+  - log `garmin_{summaryId}` (`create`, mai sovrascritto), data a mezzogiorno UTC, durata,
+    FC media/max, distanza, passo m:ss, kcal, `source: { provider: "garmin", … }`,
+    RPE = RPE target della seduta (5 se manca) con `rpePending: true` (tolto da
+    `/api/update-log` quando l'RPE viene modificato), umore/energia 3;
+  - deduplica con Strava/Tredict/manuali (che non salvano id attività): log non-Garmin dello
+    stesso giorno con la stessa seduta, o log cardio libero con durata entro ±15% → `duplicate`.
+
+- **Giri** (Activity Details, lista `activityDetails` sullo stesso webhook): il webhook calcola
+  subito i giri dai campioni (`lapsFromDetails`: distanza e tempo timer per giro, passo, FC
+  media/max pesata sul tempo, cadenza) e salva nella inbox solo riepilogo + giri, mai campioni
+  né GPS. Summary e details arrivano in ordine qualsiasi: il log è `garmin_{activityId}`, chi
+  arriva prima lo crea, chi arriva dopo aggiunge i giri se mancano (`lapsSource: "garmin"`).
+  Se la seduta era già registrata a mano/da Strava senza giri, i giri Garmin vengono aggiunti
+  a quel log. Meno di 2 giri → nessun giro. Limite: body > 4,5 MB (attività lunghissime)
+  viene rifiutato da Vercel.
+
+- **Giri ↔ ripetute**: la seduta pianificata, espansa (riscaldamento, ripetuta k/n, recupero
+  k/n, defaticamento), è la sequenza di giri attesa. Stesso numero e giri compatibili → 1:1;
+  altrimenti allineamento su distanza/tempo (corsa interrotta, giro extra); se combacia meno
+  del 60% dei passi (es. autolap 1 km su ripetute) nessun abbinamento. Ogni giro salva una
+  copia del passo (`Lap.planned`), il log `lapMatch`. Nel dettaglio: colonna "Previsto",
+  passo colorato rispetto al target (±5 s), riepilogo ripetute (fatte, passo e FC medi).
+- **Nome allenamento sull'orologio**: riassume il lavoro (`45' Z2`, `3x10' Z3 rec 2'`,
+  `6x1000m @4:00 rec 1'30"`), senza riscaldamento e defaticamento; il titolo della seduta va
+  nella descrizione. Gli allenamenti già inviati si aggiornano al prossimo invio.
+
+### Passi manuali
+1. Vercel → Environment Variables: `CRON_SECRET` (stringa casuale lunga). Senza, la cron è spenta.
+2. ~~`firebase deploy --only firestore:rules`~~ fatto il 17/12/2026 (regola `garminActivities`).
+3. API Configuration Tool (https://apis.garmin.com/tools/endpoints, login con client ID/secret):
+   per **Activities**, **Manually Updated Activities** e **Activity Details** spuntare
+   *Enabled*, modalità push, URL `https://coaching-app-dun.vercel.app/api/garmin/webhook/activities`
+   (lo stesso per tutti e tre). Lasciare spenti Activity Files e Move IQ (non gestiti).
+4. Prova: corsa vera (o attività manuale su Garmin Connect, o il Data Generator degli API tools)
+   e controllo del log; in Firestore `garminActivities` lo stato di ogni push.
+
+### Non ancora
+- `segmentLogs` per blocco, programmi di gruppo e feed del gruppo, avviso nel
+  form manuale "già importata da Garmin", cancellazione di `garminActivities` alla
+  deregistrazione, UI per confermare l'RPE (`rpePending`).
+
 ## Da fare, in ordine
 1. Push + merge su main, `firebase deploy --only firestore:rules`, prova collegamento reale.
 2. API Configuration Tool (apis.garmin.com/tools): configurare i webhook di deregistrazione
    e permessi (il primo dominio passa una security review di 24–48 h).
 3. Conversione completa dei segmenti (forza: serve il catalogo esercizi Garmin, Appendix B Excel).
-4. Activity API: webhook attività che salva subito il payload grezzo e risponde 200;
-   elaborazione separata → log dell'atleta.
+4. ~~Activity API~~ fatto (vedi sopra): restano i passi manuali e la prova reale.
