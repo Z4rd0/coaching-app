@@ -1,0 +1,3 @@
+{
+  "crons": [{ "path": "/api/garmin/activities/process", "schedule": "30 4 * * *" }]
+}
