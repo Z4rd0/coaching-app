@@ -488,6 +488,53 @@ export function sessionDateISO(
   return null;
 }
 
+/** Days ahead (today included) the automatic send covers. */
+export const AUTO_SEND_DAYS = 7;
+
+/**
+ * The first day of the automatic send. The client's local "today" is trusted
+ * only within a day of the server's UTC date (time zones span ±14h); otherwise
+ * the server's date is used.
+ */
+export function autoSendFromDate(clientToday: unknown, now: Date): string {
+  const utc = (offsetDays: number) => {
+    const d = new Date(now.getTime() + offsetDays * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  };
+  const allowed = [utc(-1), utc(0), utc(1)];
+  return typeof clientToday === "string" && isValidLocalISODate(clientToday) && allowed.includes(clientToday)
+    ? clientToday
+    : utc(0);
+}
+
+/**
+ * Sessions to send automatically: endurance sessions with an id whose date
+ * falls in [from, from + days - 1]. Strength-only sessions are left out
+ * silently; an endurance session that can't be converted is still listed, so
+ * the caller can report why it was not sent. Sorted by date.
+ */
+export function upcomingSessions(
+  program: { startDate?: string; cycles: Cycle[] },
+  from: string,
+  days = AUTO_SEND_DAYS
+): { sessionId: string; date: string }[] {
+  if (!isValidLocalISODate(from) || days < 1) return [];
+  const end = fromLocalISODate(from);
+  end.setDate(end.getDate() + days - 1);
+  const to = toLocalISODate(end);
+
+  const out: { sessionId: string; date: string }[] = [];
+  for (const cycle of program.cycles ?? [])
+    for (const week of cycle.weeks ?? [])
+      for (const session of week.sessions ?? []) {
+        if (!session.id) continue;
+        if (!normalizeSession(session).some((s) => s.kind === "endurance")) continue;
+        const date = sessionDateISO(program, session.id);
+        if (date && date >= from && date <= to) out.push({ sessionId: session.id, date });
+      }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export function findSession(program: { cycles: Cycle[] }, sessionId: string): Session | null {
   for (const cycle of program.cycles)
     for (const week of cycle.weeks)

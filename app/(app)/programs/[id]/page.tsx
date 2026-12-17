@@ -10,6 +10,7 @@ import { getProgram, setActiveProgram, deleteProgram } from "@/lib/firestore";
 import type { Program, Session } from "@/types";
 import { SESSION_TYPE_LABELS } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
+import { autoSendProblem, autoSendToGarmin } from "@/lib/garmin-auto-send";
 import CardioIntervals from "@/components/CardioIntervals";
 import SegmentView from "@/components/SegmentView";
 import { normalizeSession } from "@/lib/segments";
@@ -63,6 +64,7 @@ export default function ProgramDetailPage() {
   const [program, setProgram] = useState<Program | null>(null);
   const [loading, setLoading] = useState(true);
   const [activating, setActivating] = useState(false);
+  const [garminNotice, setGarminNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   // Collapse state — all open by default
@@ -111,6 +113,8 @@ export default function ProgramDetailPage() {
     if (!user || !program) return;
     setActivating(true);
     await setActiveProgram(user.uid, program.id);
+    // The active program is the coach's own training: next 7 days to their Garmin.
+    setGarminNotice(autoSendProblem(await autoSendToGarmin(user, user.uid, program.id)));
     setProgram((prev) => prev ? { ...prev, isActive: true } : prev);
     setActivating(false);
   };
@@ -193,6 +197,11 @@ export default function ProgramDetailPage() {
         >
           {activating ? "Attivazione…" : "Attiva questo programma"}
         </button>
+      )}
+      {garminNotice && (
+        <p className="text-amber-300 text-sm bg-amber-500/10 rounded-xl px-4 py-3 whitespace-pre-line">
+          {garminNotice}
+        </p>
       )}
 
       {/* ── Collapsible cycles ── */}

@@ -12,6 +12,7 @@ export default function NewAthleteProgramPage() {
       makeStore={(coachId) => athleteProgramStore(coachId, athleteId)}
       title="Nuovo programma"
       allowTemplateCopy
+      garminAthleteId={athleteId}
     />
   );
 }

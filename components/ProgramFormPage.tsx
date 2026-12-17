@@ -14,6 +14,7 @@ import ProgramBuilder from "@/components/ProgramBuilder";
 import GarminSessionControl from "@/components/GarminSessionControl";
 import { getFirebaseDb } from "@/lib/firebase";
 import { findSession, sessionDateISO, type GarminWorkoutSync } from "@/lib/garmin-workout";
+import { autoSendProblem, autoSendToGarmin } from "@/lib/garmin-auto-send";
 
 const inputCls =
   "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary";
@@ -78,6 +79,7 @@ export default function ProgramFormPage({
   const [saved, setSaved] = useState<{ cycles: Cycle[]; sport: string; startDate: string } | null>(null);
   const [garmin, setGarmin] = useState<{ connected: boolean; canImportWorkouts: boolean } | null>(null);
   const [garminRecords, setGarminRecords] = useState<Record<string, GarminWorkoutSync>>({});
+  const [garminNotice, setGarminNotice] = useState<string | null>(null);
 
   const loadGarminRecords = useCallback(async () => {
     if (!user || !garminAthleteId) return;
@@ -141,6 +143,17 @@ export default function ProgramFormPage({
   const finish = async (id: string) => {
     if (!store) return;
     if (isActive) await store.setActive(id);
+    // The program being followed goes to Garmin by itself: next 7 days of
+    // endurance sessions. The server re-checks active/connected.
+    if (user && garminAthleteId && isActive && status === "active") {
+      const problem = autoSendProblem(await autoSendToGarmin(user, garminAthleteId, id));
+      if (problem) {
+        // Saved, but say what didn't reach Garmin before leaving the page.
+        setGarminNotice(problem);
+        setSaving(false);
+        return;
+      }
+    }
     router.push(store.returnPath);
   };
 
@@ -414,6 +427,18 @@ export default function ProgramFormPage({
           <ProgramBuilder cycles={cycles} onChange={setCycles} renderSessionExtra={renderGarmin} />
 
           {error && <p className="text-red-400 text-sm bg-red-500/10 rounded-xl px-4 py-3">{error}</p>}
+          {garminNotice && (
+            <div className="text-amber-300 text-sm bg-amber-500/10 rounded-xl px-4 py-3 space-y-2">
+              <p className="font-medium">Programma salvato.</p>
+              <p className="whitespace-pre-line">{garminNotice}</p>
+              {store && (
+                <button type="button" onClick={() => router.push(store.returnPath)}
+                  className="text-primary font-semibold">
+                  Continua
+                </button>
+              )}
+            </div>
+          )}
 
           <button
             type="submit"

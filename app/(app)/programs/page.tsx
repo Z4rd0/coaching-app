@@ -8,12 +8,14 @@ import { useAuth } from "@/contexts/AuthContext";
 import { getPrograms, setActiveProgram } from "@/lib/firestore";
 import type { Program } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
+import { autoSendProblem, autoSendToGarmin } from "@/lib/garmin-auto-send";
 
 export default function ProgramsPage() {
   const { user } = useAuth();
   const [programs, setPrograms] = useState<Program[]>([]);
   const [loading, setLoading] = useState(true);
   const [activating, setActivating] = useState<string | null>(null);
+  const [garminNotice, setGarminNotice] = useState<string | null>(null);
 
   const load = async () => {
     if (!user) return;
@@ -29,6 +31,8 @@ export default function ProgramsPage() {
     if (!user) return;
     setActivating(id);
     await setActiveProgram(user.uid, id);
+    // The active program is the coach's own training: next 7 days to their Garmin.
+    setGarminNotice(autoSendProblem(await autoSendToGarmin(user, user.uid, id)));
     await load();
     setActivating(null);
   };
@@ -37,6 +41,11 @@ export default function ProgramsPage() {
 
   return (
     <div className="px-4 pt-6 space-y-6">
+      {garminNotice && (
+        <p className="text-amber-300 text-sm bg-amber-500/10 rounded-xl px-4 py-3 whitespace-pre-line">
+          {garminNotice}
+        </p>
+      )}
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-bold text-white">Programmi</h1>
         <div className="flex gap-2">
