@@ -4,6 +4,10 @@ import type { WorkoutLog } from "@/types";
 import { MOOD_LABELS, ENERGY_LABELS } from "@/types";
 import SegmentView from "@/components/SegmentView";
 import { normalizeSession } from "@/lib/segments";
+import { paceVerdict, repSummary, targetText } from "@/lib/lap-matching";
+
+const VERDICT_CLASS = { ok: "text-green-400", slow: "text-amber-400", fast: "text-sky-400" } as const;
+const VERDICT_TITLE = { ok: "Nel passo previsto", slow: "Più lento del previsto", fast: "Più veloce del previsto" } as const;
 
 const ZONE_COLOR = ["bg-blue-500", "bg-green-500", "bg-yellow-400", "bg-orange-400", "bg-red-500"];
 const ZONE_LABEL = ["Z1 Recupero", "Z2 Aerobica", "Z3 Soglia", "Z4 Anaerobica", "Z5 Massimale"];
@@ -25,6 +29,7 @@ export default function LogDetailBody({
   hideCoachComment?: boolean;
 }) {
   const zones = log.cardioLog?.hrZoneMinutes;
+  const hasPlannedLaps = !!log.laps?.some((l) => l.planned);
   const totalZoneMin = zones ? Object.values(zones).reduce((s, v) => s + (v ?? 0), 0) : 0;
 
   return (
@@ -272,11 +277,40 @@ export default function LogDetailBody({
             </p>
             <span className="text-xs text-slate-500">{log.laps.length} lap</span>
           </div>
+          {(() => {
+            const r = repSummary(log.laps);
+            if (!r) return null;
+            return (
+              <div className="px-4 py-2.5 border-b border-slate-700/60 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                <span className="text-slate-300">
+                  Ripetute <span className="text-white font-semibold">{r.done}/{r.planned}</span>
+                </span>
+                {r.avgPace && (
+                  <span className="text-slate-300">
+                    Passo medio <span className="text-white font-semibold tabular-nums">{r.avgPace}/km</span>
+                  </span>
+                )}
+                {r.avgHR && (
+                  <span className="text-slate-300">
+                    FC media <span className="text-white font-semibold tabular-nums">{r.avgHR}</span>
+                  </span>
+                )}
+                {r.withTarget > 0 && (
+                  <span className="text-slate-300">
+                    Nel passo <span className="text-white font-semibold">{r.inTarget}/{r.withTarget}</span>
+                  </span>
+                )}
+              </div>
+            );
+          })()}
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-slate-700/60">
                   <th className="px-4 py-2 text-left font-medium text-slate-500">#</th>
+                  {hasPlannedLaps && (
+                    <th className="px-2 py-2 text-left font-medium text-slate-500">Previsto</th>
+                  )}
                   <th className="px-2 py-2 text-right font-medium text-slate-500">Dist.</th>
                   <th className="px-2 py-2 text-right font-medium text-slate-500">Tempo</th>
                   <th className="px-2 py-2 text-right font-medium text-slate-500">Passo</th>
@@ -291,9 +325,25 @@ export default function LogDetailBody({
                         .filter(l => l.avgPaceMinPerKm)
                         .sort((a, b) => a.avgPaceMinPerKm!.localeCompare(b.avgPaceMinPerKm!))[0]?.avgPaceMinPerKm
                     : false;
+                  const verdict = paceVerdict(lap);
+                  const isRep = lap.planned?.kind === "work";
                   return (
-                    <tr key={lap.index} className={isFast ? "bg-primary/5" : ""}>
+                    <tr key={lap.index} className={isRep ? "bg-slate-700/30" : isFast && !hasPlannedLaps ? "bg-primary/5" : ""}>
                       <td className="px-4 py-2.5 text-slate-400 font-medium">{lap.index}</td>
+                      {hasPlannedLaps && (
+                        <td className="px-2 py-2.5 text-left">
+                          {lap.planned ? (
+                            <>
+                              <span className={isRep ? "text-white font-medium" : "text-slate-400"}>{lap.planned.label}</span>
+                              {targetText(lap.planned) && (
+                                <span className="block text-[11px] text-slate-500">{targetText(lap.planned)}</span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-slate-600">fuori programma</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-2 py-2.5 text-right text-white">
                         {lap.distanceM >= 1000
                           ? `${(lap.distanceM / 1000).toFixed(2)} km`
@@ -302,7 +352,10 @@ export default function LogDetailBody({
                       <td className="px-2 py-2.5 text-right text-white font-medium tabular-nums">
                         {`${String(Math.floor(lap.elapsedSec / 60)).padStart(2,"0")}:${String(lap.elapsedSec % 60).padStart(2,"0")}`}
                       </td>
-                      <td className={`px-2 py-2.5 text-right font-medium tabular-nums ${isFast ? "text-primary" : "text-slate-300"}`}>
+                      <td
+                        className={`px-2 py-2.5 text-right font-medium tabular-nums ${verdict ? VERDICT_CLASS[verdict] : isFast ? "text-primary" : "text-slate-300"}`}
+                        title={verdict ? VERDICT_TITLE[verdict] : undefined}
+                      >
                         {lap.avgPaceMinPerKm ? `${lap.avgPaceMinPerKm}/km` : "—"}
                       </td>
                       <td className="px-2 py-2.5 text-right text-slate-300 tabular-nums">
