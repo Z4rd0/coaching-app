@@ -14,6 +14,7 @@
  */
 import { normalizeSession } from "./segments";
 import { sessionDateISO } from "./garmin-workout";
+import { matchLapsToPlan } from "./lap-matching";
 import type { CardioLog, Cycle, Lap, LogSource, Session, WorkoutLog } from "@/types";
 
 // ─── Push payload ─────────────────────────────────────────────────────────────
@@ -499,7 +500,18 @@ export function buildGarminLog(
     writtenBy,
     sessionType: match?.session.type ?? "cardio",
     ...(Object.keys(cardio).length > 0 ? { cardioLog: cardio } : {}),
-    ...(activity.laps?.length ? { laps: activity.laps } : {}),
+    ...lapsForLog(activity.laps, match?.session),
     source,
   };
+}
+
+/** Laps with their planned step, and how they were matched, ready to merge
+ *  into a log. Empty when there are no laps. */
+export function lapsForLog(
+  laps: Lap[] | undefined,
+  plannedSession: Session | undefined
+): { laps?: Lap[]; lapMatch?: "exact" | "aligned" } {
+  if (!laps?.length) return {};
+  const m = matchLapsToPlan(laps, plannedSession);
+  return { laps: m.laps, ...(m.match === "none" ? {} : { lapMatch: m.match }) };
 }

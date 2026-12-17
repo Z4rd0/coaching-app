@@ -387,6 +387,29 @@ export interface Lap {
   avgHR?: number;
   maxHR?: number;
   avgCadence?: number;
+  /** The planned step this lap ran (see lib/lap-matching.ts). Absent when
+   *  the lap matches nothing in the plan (extra lap, no plan). */
+  planned?: PlannedLapStep;
+}
+
+/** One step of a planned running session, repeats unrolled: what a lap is
+ *  compared with. A copy, so it survives later edits of the plan. */
+export interface PlannedLapStep {
+  /** Position in the unrolled plan (0-based). */
+  stepIndex: number;
+  kind: "warmup" | "work" | "recovery" | "rest" | "cooldown" | "run";
+  /** "Ripetuta 3/6", "Recupero 3/6", "Riscaldamento"… */
+  label: string;
+  segmentId?: string;
+  rep?: number;
+  reps?: number;
+  target: {
+    distanceM?: number;
+    durationSec?: number;
+    pace?: string;
+    hr?: string;
+    untilHrBelow?: number;
+  };
 }
 
 /** Actuals for one performed segment, keyed back to the planned Segment.id.
@@ -438,6 +461,9 @@ export interface WorkoutLog {
   /** "garmin" when the laps came from Garmin Activity Details (possibly added
    *  to a log typed by hand or imported from Strava for the same session). */
   lapsSource?: "garmin";
+  /** How laps were matched to the planned steps: one to one ("exact"),
+   *  aligned on distance/time ("aligned"); absent when not matched. */
+  lapMatch?: "exact" | "aligned";
   /** Feedback written by the coach on this workout — shown to the athlete */
   coachComment?: string;
   /** Legacy: old logs may carry an AI analysis from the removed feature */

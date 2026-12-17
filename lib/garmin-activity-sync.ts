@@ -28,10 +28,11 @@ import {
   runningSessionsOn,
   type DayLog,
   type GarminActivityKind,
+  lapsForLog,
   type GarminActivity,
   type PushedActivity,
 } from "./garmin-activity";
-import type { Cycle, Lap } from "@/types";
+import type { Cycle, Lap, Session } from "@/types";
 
 export const GARMIN_ACTIVITY_INBOX = "garminActivities";
 
@@ -193,10 +194,10 @@ async function attachLaps(
   return getAdminDb().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return false;
-    const log = snap.data() as { laps?: Lap[]; source?: { provider?: string } };
+    const log = snap.data() as { laps?: Lap[]; source?: { provider?: string }; plannedSession?: Session };
     if (log.laps?.length) return false;
     if (garminOnly && log.source?.provider !== "garmin") return false;
-    tx.update(ref, { laps: activity.laps, lapsSource: "garmin" });
+    tx.update(ref, { ...lapsForLog(activity.laps, log.plannedSession), lapsSource: "garmin" });
     return true;
   });
 }
