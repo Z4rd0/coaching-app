@@ -20,6 +20,7 @@ import { loadSummary } from "@/lib/load";
 import { buildAlerts, resolveThresholds, alertRank } from "@/lib/alerts";
 import Link from "next/link";
 import GarminConnectCard from "@/components/GarminConnectCard";
+import { logTitle } from "@/lib/log-title";
 
 type View = "coach" | "personal";
 
@@ -285,7 +286,7 @@ export default function DashboardPage() {
       {/* ── PERSONAL VIEW ── */}
       {view === "personal" && (
         <>
-          <GarminConnectCard idleText="Il mio Garmin: ricevi i tuoi allenamenti sull'orologio" />
+          <GarminConnectCard self idleText="Il mio Garmin: ricevi i tuoi allenamenti sull'orologio" />
 
           {program && (
             <Link
@@ -467,7 +468,7 @@ export default function DashboardPage() {
                       <span className="text-xl">{MOOD_LABELS[log.mood]}</span>
                       <div className="flex-1 min-w-0">
                         <p className="text-[14px] font-medium truncate" style={{ color: "var(--text-primary)" }}>
-                          {log.plannedSession?.title || "Sessione libera"}
+                          {logTitle(log)}
                         </p>
                         <p className="text-[12px] mt-0.5" style={{ color: "var(--text-faint)" }}>
                           {format(log.date.toDate(), "d MMM", { locale: it })} · {log.actualDurationMin} min

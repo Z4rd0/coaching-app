@@ -4,10 +4,12 @@
  * When the athlete runs the workout we sent to Garmin, the watch closes a lap
  * at every step: warm-up, each rep, each recovery, cool-down. So the planned
  * session, expanded the same way (repeats unrolled), is the expected lap
- * sequence. Equal counts → one to one. Otherwise (stopped early, an extra lap
- * press, a skipped recovery) the two sequences are aligned on distance and
- * time; when too little of the plan lines up (e.g. 1 km auto-laps on a rep
- * session) nothing is matched rather than something invented.
+ * sequence. Equal counts → one to one. Otherwise (stopped early, a skipped
+ * recovery) the two sequences are aligned on distance and time, and a step may
+ * cover several consecutive laps: 1 km auto-laps split a 10' rep, and so does
+ * a stray press of the lap button. When too little of the plan lines up (e.g.
+ * only auto-laps on a rep session) nothing is matched rather than something
+ * invented.
  */
 import { normalizeSession } from "./segments";
 import { parsePace } from "./garmin-workout";
@@ -110,7 +112,65 @@ export const MIN_MATCHED_SHARE = 0.6;
 
 export type LapMatch = "exact" | "aligned" | "none";
 
-type Move = "match" | "lap" | "step";
+/** Each lap after the first in one step costs a little, so laps are merged
+ *  only to fit better; much more when the step's end can't be measured, or an
+ *  open step would swallow everything after it. */
+const MERGE_COST = 0.02;
+const MERGE_COST_OPEN = 0.1;
+/** Pace tells a rep from a warm-up of the same length. An easy step run at
+ *  rep pace is probably a piece of the rep… */
+const FAST_EASY_COST = 0.5;
+/** …and a lap far from the rep's pace band is probably not the rep: 10% off
+ *  costs 0.3, so a rep that went badly is still the rep. */
+const PACE_MISS_WEIGHT = 3;
+const PACE_MISS_MAX = 0.6;
+/** Shorter laps have no meaningful pace of their own. */
+const MIN_PACED_LAP_SEC = 20;
+
+type Move = { kind: "lap" | "step" } | { kind: "match"; laps: number };
+
+const secPerKm = (lap: Pick<Lap, "distanceM" | "elapsedSec">) =>
+  lap.distanceM >= 10 && lap.elapsedSec > 0 ? lap.elapsedSec / (lap.distanceM / 1000) : null;
+
+/** Consecutive laps as one: summed distance and time, time-weighted HR. */
+export function mergeLaps(laps: Lap[]): Lap {
+  if (laps.length === 1) return laps[0];
+  const sum = (f: (l: Lap) => number) => laps.reduce((s, l) => s + f(l), 0);
+  const mean = (f: (l: Lap) => number | undefined) => {
+    const known = laps.filter((l) => f(l));
+    const sec = known.reduce((s, l) => s + l.elapsedSec, 0);
+    return sec > 0 ? Math.round(known.reduce((s, l) => s + f(l)! * l.elapsedSec, 0) / sec) : undefined;
+  };
+  const out: Lap = {
+    index: laps[0].index,
+    distanceM: sum((l) => l.distanceM),
+    elapsedSec: sum((l) => l.elapsedSec),
+  };
+  const pace = secPerKm(out);
+  if (pace !== null && Math.round(pace) < 3600) out.avgPaceMinPerKm = clock(Math.round(pace));
+  const hr = mean((l) => l.avgHR);
+  if (hr) out.avgHR = hr;
+  const max = Math.max(0, ...laps.map((l) => l.maxHR ?? 0));
+  if (max) out.maxHR = max;
+  const cadence = mean((l) => l.avgCadence);
+  if (cadence) out.avgCadence = cadence;
+  if (laps[0].startSec !== undefined) out.startSec = laps[0].startSec;
+  if (laps[0].planned) out.planned = laps[0].planned;
+  return out;
+}
+
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+
+/** Laps grouped by the planned step they ran; a lap out of the plan is alone. */
+export function groupLaps(laps: Lap[]): Lap[][] {
+  const groups: Lap[][] = [];
+  for (const lap of laps) {
+    const last = groups[groups.length - 1];
+    if (lap.planned && last?.[0].planned?.stepIndex === lap.planned.stepIndex) last.push(lap);
+    else groups.push([lap]);
+  }
+  return groups;
+}
 
 /**
  * Laps with `planned` filled where they correspond to a planned step.
@@ -135,44 +195,91 @@ export function matchLapsToPlan(laps: Lap[], session: Session | undefined): { la
     }
   }
 
+  // Slowest pace still inside the plan's reps, to recognise a "recovery" that
+  // was really run at rep pace.
+  const repPaces = steps.flatMap((st) => (st.kind === "work" && st.target.pace ? parsePace(st.target.pace)?.slowSec ?? [] : []));
+  const repSlowest = repPaces.length > 0 ? Math.max(...repPaces) : null;
+  const matchCost = (merged: Lap, parts: Lap[], step: PlannedLapStep): number => {
+    const open = !step.target.distanceM && (!step.target.durationSec || !!step.target.untilHrBelow);
+    const easy = step.kind !== "work" && step.kind !== "run" && !step.target.pace;
+    const pace = secPerKm(merged);
+    const tooFast = easy && repSlowest !== null && pace !== null && pace <= repSlowest;
+    const band = step.target.pace ? parsePace(step.target.pace) : null;
+    const off = (p: number | null) =>
+      band && p !== null ? Math.max(0, band.fastSec - p, p - band.slowSec) / band.slowSec : 0;
+    // Every piece must fit, not only the average: otherwise a short rep takes
+    // in the jog that follows it to reach its planned duration.
+    const miss = Math.max(
+      off(pace),
+      ...(parts.length > 1 ? parts.filter((l) => l.elapsedSec >= MIN_PACED_LAP_SEC).map((l) => off(secPerKm(l))) : [])
+    );
+    return (
+      Math.min(1, fitCost(merged, step) + (tooFast ? FAST_EASY_COST : 0) + Math.min(PACE_MISS_MAX, miss * PACE_MISS_WEIGHT)) +
+      (parts.length - 1) * (open ? MERGE_COST_OPEN : MERGE_COST)
+    );
+  };
+
   // cost[i][j]: best cost aligning the first i laps with the first j steps.
   const n = laps.length;
   const m = steps.length;
   const cost: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  const move: Move[][] = Array.from({ length: n + 1 }, () => new Array<Move>(m + 1).fill("match"));
+  const move: Move[][] = Array.from({ length: n + 1 }, () => new Array<Move>(m + 1).fill({ kind: "step" }));
   for (let i = 1; i <= n; i++) {
     cost[i][0] = i * GAP_COST;
-    move[i][0] = "lap";
+    move[i][0] = { kind: "lap" };
   }
-  for (let j = 1; j <= m; j++) {
-    cost[0][j] = cost[0][j - 1] + stepSkipCost(j, m);
-    move[0][j] = "step";
-  }
+  for (let j = 1; j <= m; j++) cost[0][j] = cost[0][j - 1] + stepSkipCost(j, m);
   for (let i = 1; i <= n; i++) {
     for (let j = 1; j <= m; j++) {
-      const options: [number, Move][] = [
-        [cost[i - 1][j - 1] + fitCost(laps[i - 1], steps[j - 1]), "match"],
-        [cost[i - 1][j] + GAP_COST, "lap"],
-        [cost[i][j - 1] + stepSkipCost(j, m), "step"],
-      ];
-      options.sort((a, b) => a[0] - b[0]);
-      cost[i][j] = options[0][0];
-      move[i][j] = options[0][1];
+      let best = Infinity;
+      let chosen: Move = { kind: "step" };
+      const consider = (c: number, mv: Move) => {
+        if (c < best) {
+          best = c;
+          chosen = mv;
+        }
+      };
+      let distanceM = 0;
+      let elapsedSec = 0;
+      for (let k = 1; k <= i; k++) {
+        distanceM += laps[i - k].distanceM;
+        elapsedSec += laps[i - k].elapsedSec;
+        consider(
+          cost[i - k][j - 1] + matchCost({ index: 0, distanceM, elapsedSec }, laps.slice(i - k, i), steps[j - 1]),
+          { kind: "match", laps: k }
+        );
+      }
+      consider(cost[i - 1][j] + GAP_COST, { kind: "lap" });
+      consider(cost[i][j - 1] + stepSkipCost(j, m), { kind: "step" });
+      cost[i][j] = best;
+      move[i][j] = chosen;
     }
   }
 
   const assigned = new Map<number, PlannedLapStep>();
+  const matched = new Set<number>();
   for (let i = n, j = m; i > 0 || j > 0; ) {
     const mv = move[i][j];
-    if (mv === "match" && i > 0 && j > 0) {
-      assigned.set(i - 1, steps[j - 1]);
-      i--;
+    if (mv.kind === "match") {
+      for (let k = 1; k <= mv.laps; k++) assigned.set(i - k, steps[j - 1]);
+      matched.add(j - 1);
+      i -= mv.laps;
       j--;
-    } else if (mv === "lap" && i > 0) i--;
+    } else if (mv.kind === "lap") i--;
     else j--;
   }
 
-  if (assigned.size < MIN_MATCHED_SHARE * m) return { laps: strip, match: "none" };
+  // Auto-laps alone can be merged into rep-sized pieces, but then no lap ever
+  // falls on a recovery: without those the watch did not run the workout.
+  const reps = steps.filter((st) => st.kind === "work" && matched.has(st.stepIndex)).map((st) => st.stepIndex);
+  const between = steps.filter(
+    (st) => (st.kind === "recovery" || st.kind === "rest") && st.stepIndex > reps[0] && st.stepIndex < reps[reps.length - 1]
+  );
+  const recovered = between.filter((st) => matched.has(st.stepIndex)).length;
+
+  if (matched.size < MIN_MATCHED_SHARE * m || recovered < between.length / 2) {
+    return { laps: strip, match: "none" };
+  }
   return {
     laps: strip.map((l, i) => {
       const planned = assigned.get(i);
@@ -233,9 +340,12 @@ export interface RepSummary {
   withTarget: number;
 }
 
-/** The reps ("work" laps) at a glance. Null when no lap is a rep. */
+/** The reps at a glance, each counted once however many laps split it. Null
+ *  when no lap is a rep. */
 export function repSummary(laps: Lap[]): RepSummary | null {
-  const reps = laps.filter((l) => l.planned?.kind === "work");
+  const reps = groupLaps(laps)
+    .filter((g) => g[0].planned?.kind === "work")
+    .map(mergeLaps);
   if (reps.length === 0) return null;
   const planned = reps[0].planned!.reps ?? reps.length;
   const dist = reps.reduce((s, l) => s + l.distanceM, 0);

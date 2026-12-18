@@ -8,10 +8,14 @@
  *   garminUsers/{garminUserId}     → { uid }   reverse index for webhooks,
  *                                              which identify users only by
  *                                              Garmin's userId
+ *   garminConsents/{uid}           what the user accepted before connecting,
+ *                                  kept (withdrawn) after disconnecting.
+ *                                  No rule matches it: closed to every client
  */
 import { FieldValue } from "firebase-admin/firestore";
 import { getAdminDb } from "./firebase-admin";
 import { refreshGarminToken, type GarminTokens } from "./garmin";
+import { GARMIN_AI_CONSENT_VERSION, GARMIN_CONSENT_VERSION, isAiAllowed, type GarminConsent } from "./garmin-consent";
 
 export interface StoredGarminConnection extends GarminTokens {
   garminUserId: string;
@@ -23,6 +27,45 @@ export interface StoredGarminConnection extends GarminTokens {
 const tokenDocRef = (uid: string) => getAdminDb().collection("athleteGarminTokens").doc(uid);
 const userIndexRef = (garminUserId: string) =>
   getAdminDb().collection("garminUsers").doc(garminUserId);
+
+const consentRef = (uid: string) => getAdminDb().collection("garminConsents").doc(uid);
+
+export async function getGarminConsent(uid: string): Promise<GarminConsent | null> {
+  const snap = await consentRef(uid).get();
+  return snap.exists ? (snap.data() as GarminConsent) : null;
+}
+
+export async function saveGarminConsent(uid: string): Promise<void> {
+  await consentRef(uid).set({
+    version: GARMIN_CONSENT_VERSION,
+    acceptedAt: Date.now(),
+    withdrawnAt: null,
+  } satisfies GarminConsent);
+}
+
+/** Merged: someone who connected before consents were recorded has no base
+ *  record, and withdrawing must keep when it was given. */
+export async function setGarminAiConsent(uid: string, accept: boolean): Promise<void> {
+  if (accept) {
+    await consentRef(uid).set(
+      { ai: { version: GARMIN_AI_CONSENT_VERSION, acceptedAt: Date.now(), withdrawnAt: null } },
+      { merge: true }
+    );
+  } else if (isAiAllowed(await getGarminConsent(uid))) {
+    await consentRef(uid).update({ "ai.withdrawnAt": Date.now() });
+  }
+}
+
+/** Disconnecting withdraws both consents, so a new connection asks again. */
+async function withdrawGarminConsent(uid: string): Promise<void> {
+  const consent = await getGarminConsent(uid);
+  if (!consent) return;
+  const now = Date.now();
+  await consentRef(uid).update({
+    withdrawnAt: now,
+    ...(isAiAllowed(consent) ? { "ai.withdrawnAt": now } : {}),
+  });
+}
 
 export async function saveGarminConnection(
   uid: string,
@@ -144,6 +187,7 @@ export async function removeGarminConnection(uid: string): Promise<void> {
   batch.delete(tokenDocRef(uid));
   if (conn?.garminUserId) batch.delete(userIndexRef(conn.garminUserId));
   await batch.commit();
+  await withdrawGarminConsent(uid);
 }
 
 export async function removeGarminConnectionByGarminUser(garminUserId: string): Promise<void> {
@@ -152,4 +196,5 @@ export async function removeGarminConnectionByGarminUser(garminUserId: string): 
   if (uid) batch.delete(tokenDocRef(uid));
   batch.delete(userIndexRef(garminUserId));
   await batch.commit();
+  if (uid) await withdrawGarminConsent(uid);
 }

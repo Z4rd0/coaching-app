@@ -16,6 +16,7 @@ import { getLogs, getPrograms } from "@/lib/firestore";
 import type { WorkoutLog, Program, SessionType } from "@/types";
 import { MOOD_LABELS, SESSION_TYPE_LABELS } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
+import { logTitle } from "@/lib/log-title";
 
 /** Filter chips are derived from the real session types, so a type added to the
  *  model can't silently become unfilterable — circuit, hiit and hybrid logs used
@@ -167,7 +168,7 @@ export default function HistoryPage() {
                 <span className="text-[22px]">{MOOD_LABELS[log.mood]}</span>
                 <div className="flex-1 min-w-0">
                   <p className="text-[14px] font-semibold truncate" style={{ color: "var(--text-primary)" }}>
-                    {log.plannedSession?.title || "Sessione libera"}
+                    {logTitle(log)}
                   </p>
                   {log.programId && programMap[log.programId] && (
                     <p className="text-[11px] font-medium truncate" style={{ color: "var(--green-primary)" }}>

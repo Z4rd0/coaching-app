@@ -16,16 +16,17 @@
  */
 import { FieldValue, Timestamp, type DocumentReference } from "firebase-admin/firestore";
 import { getAdminDb } from "./firebase-admin";
-import { uidForGarminUser } from "./garmin-tokens";
+import { getGarminConsent, uidForGarminUser } from "./garmin-tokens";
+import { isConsentActive } from "./garmin-consent";
 import {
   activityLocalDate,
   buildGarminLog,
   decideImport,
   garminLogId,
   inboxDocId,
-  isImportableRun,
+  importableSport,
   parseGarminActivity,
-  runningSessionsOn,
+  sessionsOn,
   type DayLog,
   type GarminActivityKind,
   lapsForLog,
@@ -44,6 +45,8 @@ export type InboxStatus =
   | "ignored"
   | "unknown_user"
   | "no_owner"
+  /** An athlete who never accepted that the coach sees their data. */
+  | "no_consent"
   | "invalid"
   | "error"
   /** Still failing after MAX_ATTEMPTS: left for a person to look at. */
@@ -143,9 +146,9 @@ async function activePrograms(owner: Owner) {
     : `coaches/${owner.coachId}/athletes/${owner.athleteId}/programs`;
   const snap = await getAdminDb().collection(path).where("isActive", "==", true).get();
   return snap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as { startDate?: string; cycles?: Cycle[]; status?: string }) }))
+    .map((d) => ({ id: d.id, ...(d.data() as { startDate?: string; sport?: string; cycles?: Cycle[]; status?: string }) }))
     .filter((p) => !p.status || p.status === "active")
-    .map((p) => ({ id: p.id, startDate: p.startDate, cycles: p.cycles ?? [] }));
+    .map((p) => ({ id: p.id, startDate: p.startDate, sport: p.sport, cycles: p.cycles ?? [] }));
 }
 
 /** Sessions of `date` already put on the owner's Garmin calendar. */
@@ -174,6 +177,8 @@ async function logsOn(logsPath: string, date: string): Promise<DayLog[]> {
       sessionId: l.sessionRef?.sessionId,
       sessionType: l.sessionType ?? l.plannedSession?.type,
       actualDurationMin: l.actualDurationMin,
+      distanceMeters: l.cardioLog?.distanceMeters,
+      title: l.plannedSession?.title,
       provider: l.source?.provider,
     };
   });
@@ -197,7 +202,7 @@ async function attachLaps(
     const log = snap.data() as { laps?: Lap[]; source?: { provider?: string }; plannedSession?: Session };
     if (log.laps?.length) return false;
     if (garminOnly && log.source?.provider !== "garmin") return false;
-    tx.update(ref, { ...lapsForLog(activity.laps, log.plannedSession), lapsSource: "garmin" });
+    tx.update(ref, { ...lapsForLog(activity.laps, log.plannedSession, importableSport(activity)), lapsSource: "garmin" });
     return true;
   });
 }
@@ -210,7 +215,8 @@ async function alreadyImported(ref: DocumentReference, activity: GarminActivity)
 async function importActivity(rec: InboxRecord): Promise<Outcome> {
   const activity = rec.payload ? parseGarminActivity(rec.payload) : null;
   if (!activity) return { status: "invalid", reason: "missing_fields" };
-  if (!isImportableRun(activity)) {
+  const sport = importableSport(activity);
+  if (!sport) {
     return { status: "ignored", reason: `type:${activity.activityType}`, dropPayload: true };
   }
 
@@ -218,6 +224,10 @@ async function importActivity(rec: InboxRecord): Promise<Outcome> {
   if (!uid) return { status: "unknown_user", dropPayload: true };
   const owner = await resolveOwner(uid);
   if (!owner) return { status: "no_owner", dropPayload: true };
+  // An athlete's log is read by their coach. A coach's own log is not shared.
+  if (!owner.self && !isConsentActive(await getGarminConsent(uid))) {
+    return { status: "no_consent", dropPayload: true };
+  }
 
   const logsPath = `coaches/${owner.coachId}/athletes/${owner.athleteId}/logs`;
   const logRef = getAdminDb().collection(logsPath).doc(garminLogId(activity));
@@ -232,7 +242,7 @@ async function importActivity(rec: InboxRecord): Promise<Outcome> {
     sentToGarminOn(owner, date),
     logsOn(logsPath, date),
   ]);
-  const candidates = programs.flatMap((p) => runningSessionsOn(p, date));
+  const candidates = programs.flatMap((p) => sessionsOn(p, date, sport));
   const decision = decideImport(candidates, dayLogs, activity, sent);
   if (decision.action === "duplicate") {
     const dupRef = getAdminDb().collection(logsPath).doc(decision.logId);

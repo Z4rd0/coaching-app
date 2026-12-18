@@ -11,6 +11,8 @@ import { SESSION_TYPE_LABELS } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import LogDetailBody from "@/components/LogDetailBody";
 import { buildSingleLogExport } from "@/lib/exportLogs";
+import { aiBlockedMessage, useCanShareWithAi } from "@/lib/use-garmin-ai";
+import { logTitle } from "@/lib/log-title";
 
 // ─── Coach-facing detail of a single athlete log ────────────────────────────────
 // Mirrors the athlete's own /athlete/history/[id] page but reads the log under the
@@ -29,6 +31,7 @@ export default function AthleteLogDetailPage() {
   const [commentText, setCommentText] = useState("");
   const [savingComment, setSavingComment] = useState(false);
   const [copied, setCopied] = useState(false);
+  const canShareWithAi = useCanShareWithAi(id);
 
   useEffect(() => {
     if (!user) return;
@@ -58,6 +61,7 @@ export default function AthleteLogDetailPage() {
 
   const handleCopy = async () => {
     if (!log || !athlete) return;
+    if (!canShareWithAi(log)) return window.alert(aiBlockedMessage(log));
     await navigator.clipboard.writeText(buildSingleLogExport(log, athlete));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -85,7 +89,7 @@ export default function AthleteLogDetailPage() {
             {format(log.date.toDate(), "EEEE d MMMM yyyy", { locale: it })}
           </p>
           <h1 className="text-xl font-bold text-white">
-            {log.plannedSession?.title || "Sessione libera"}
+            {logTitle(log)}
           </h1>
           <div className="flex items-center gap-2 mt-0.5">
             {log.plannedSession && (

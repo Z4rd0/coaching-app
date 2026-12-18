@@ -346,6 +346,16 @@ export interface CardioLog {
   distanceMeters?: number;
   avgPaceMinPerKm?: string;
   calories?: number;
+  /** Exact duration; `actualDurationMin` on the log is rounded to minutes. */
+  durationSec?: number;
+  elevationGainM?: number;
+  elevationLossM?: number;
+  /** Cycling (km/h) and swimming (m:ss per 100 m): the others use the pace. */
+  avgSpeedKmh?: number;
+  avgPacePer100m?: string;
+  /** Steps (both feet), crank revolutions or strokes per minute, by sport. */
+  avgCadence?: number;
+  maxCadence?: number;
   hrZoneMinutes?: {
     z1?: number;
     z2?: number;
@@ -383,11 +393,14 @@ export interface Lap {
   index: number;
   distanceM: number;     // meters
   elapsedSec: number;    // seconds
+  /** Timer seconds from the start of the activity to the start of the lap. */
+  startSec?: number;
   avgPaceMinPerKm?: string;
   avgHR?: number;
   maxHR?: number;
   avgCadence?: number;
-  /** The planned step this lap ran (see lib/lap-matching.ts). Absent when
+  /** The planned step this lap ran (see lib/lap-matching.ts). Consecutive
+   *  laps may share one: auto-laps split a long rep. Absent when
    *  the lap matches nothing in the plan (extra lap, no plan). */
   planned?: PlannedLapStep;
 }
@@ -480,6 +493,9 @@ export interface WorkoutLog {
   /** Set when the log was created automatically from a device service
    *  (today: Garmin Activity API push). Absent on logs typed in the app. */
   source?: LogSource;
+  /** Sport recorded by the device. Absent on hand-typed logs and on Garmin
+   *  runs imported before other sports were. */
+  activitySport?: ActivitySport;
   /** True when `perceivedRPE` is a placeholder (the device gives none): the
    *  athlete still has to confirm it. */
   rpePending?: boolean;
@@ -502,6 +518,9 @@ export interface LogSource {
 export type SessionType = Session["type"];
 
 export type SessionSport = "running";
+
+/** Sport of an activity imported from a device (see lib/activity-sport.ts). */
+export type ActivitySport = "running" | "cycling" | "swimming" | "hiking" | "rowing" | "gym_cardio";
 
 export const SESSION_TYPE_LABELS: Record<SessionType, string> = {
   strength: "Forza",

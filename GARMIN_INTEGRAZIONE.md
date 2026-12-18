@@ -29,6 +29,18 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
 - UI: `components/GarminConnectCard.tsx` nella dashboard atleta.
 - Test: `lib/garmin.test.ts` (PKCE con vettore RFC 7636, state, auth URL, parsing token).
 
+## Fatto (branch `fix/garmin-run-data`): consenso e dati completi
+- Consenso in-app prima dell'OAuth (`components/GarminConsentDialog.tsx`, testo e versione in
+  `lib/garmin-consent.ts`), salvato in `garminConsents/{uid}` (server-only). `/api/garmin/auth`
+  risponde 403 senza consenso; l'import scarta le corse degli atleti senza consenso attivo
+  (`no_consent`). "Scollega" lo revoca. NON copre l'analisi AI (vedi vincoli sopra).
+- Consenso AI separato (`GARMIN_AI_CONSENT_OPEN` in `lib/garmin-consent.ts`, ora `false`): da accendere
+  SOLO dopo aver avvisato connect-support@developer.garmin.com. Campo `garminConsents/{uid}.ai`, letto
+  anche da `get_athlete_logs` in coaching-mcp: senza consenso i log Garmin non arrivano a Claude.
+- Altri sport (`lib/activity-sport.ts`): bici, nuoto, escursionismo, canottaggio, cardio in palestra.
+  Forza e camminate restano fuori; la forza richiede prima l'unione con il log scritto a mano.
+- Log: secondi esatti, dislivello, cadenza; più giri possono formare una ripetuta.
+
 ## Fatto (branch `feat/garmin-workout-push`): invio sedute di corsa al calendario
 - `lib/garmin-workout.ts` (puro, testato): `sessionToGarminWorkout` converte una seduta in un
   workout single-sport RUNNING, tutto o niente (elenca ogni problema, non invia nulla).

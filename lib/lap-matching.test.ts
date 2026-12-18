@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import type { EnduranceSegment, Lap, Segment, Session } from "@/types";
 import {
   fitCost,
+  groupLaps,
   matchLapsToPlan,
+  mergeLaps,
   paceToSec,
   paceVerdict,
   plannedRunSteps,
@@ -148,13 +150,13 @@ describe("matchLapsToPlan", () => {
     expect(laps[8].planned?.label).toBe("Defaticamento");
   });
 
-  it("leaves an extra lap press out of the plan", () => {
+  it("keeps both halves of a step split by an extra lap press", () => {
     const all = laps6();
     // Lap button pressed mid warm-up: the warm-up is split in two.
     const split = [lap(1, 1500, 450), lap(2, 1500, 450), ...all.slice(1)].map((l, i) => ({ ...l, index: i + 1 }));
     const { laps, match } = matchLapsToPlan(split, reps6);
     expect(match).toBe("aligned");
-    expect(laps.filter((l) => !l.planned)).toHaveLength(1);
+    expect(laps.slice(0, 2).map((l) => l.planned?.kind)).toEqual(["warmup", "warmup"]);
     expect(laps.filter((l) => l.planned?.kind === "work").map((l) => l.planned!.rep)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
@@ -163,6 +165,41 @@ describe("matchLapsToPlan", () => {
     const { laps, match } = matchLapsToPlan(auto, reps6);
     expect(match).toBe("none");
     expect(laps.every((l) => !l.planned)).toBe(true);
+  });
+
+  /** The 18 Dec 2026 run: 1 km auto-laps inside the reps, warm-up cut short,
+   *  lap button pressed by mistake 2'36" into the last rep (the watch moved on
+   *  to its 2' recovery while the athlete kept running). */
+  const tenMinutes = session([
+    endurance("wu", { purpose: "warmup", format: "continuous", steps: [{ reps: 1, work: { durationSec: 900 } }] }),
+    endurance("main", {
+      steps: [{ reps: 3, work: { durationSec: 600, targetPace: "4:50-5:10/km" }, recovery: { durationSec: 120, kind: "jog" } }],
+    }),
+    endurance("cd", { purpose: "cooldown", format: "continuous", steps: [{ reps: 1, work: { durationSec: 600 } }] }),
+  ]);
+  const realRun = (
+    [
+      [1005, 368, 123], [691, 245, 130], [1006, 297, 146], [995, 294, 150], [34, 10, 150], [276, 119, 134], [1003, 298, 146],
+      [1002, 295, 152], [30, 8, 152], [255, 119, 136], [533, 156, 146], [435, 120, 159], [854, 255, 160], [148, 60, 146],
+    ] as const
+  ).map(([d, t, hr], i) => lap(i + 1, d, t, { avgHR: hr }));
+
+  it("puts auto-laps and a mistaken lap press back into their rep", () => {
+    const { laps, match } = matchLapsToPlan(realRun, tenMinutes);
+    expect(match).toBe("aligned");
+    const work = groupLaps(laps).filter((g) => g[0].planned?.kind === "work");
+    expect(work.map((g) => g.map((l) => l.index))).toEqual([[3, 4, 5], [7, 8, 9], [11, 12, 13]]);
+    expect(work.map(mergeLaps)).toMatchObject([
+      { distanceM: 2035, elapsedSec: 601, avgPaceMinPerKm: "4:55", avgHR: 148 },
+      { distanceM: 2035, elapsedSec: 601, avgPaceMinPerKm: "4:55", avgHR: 149 },
+      { distanceM: 1822, elapsedSec: 531, avgPaceMinPerKm: "4:51", avgHR: 156 },
+    ]);
+    expect(repSummary(laps)).toMatchObject({ done: 3, planned: 3, inTarget: 3, withTarget: 3 });
+  });
+
+  it("matches nothing when that session has only auto-laps", () => {
+    const auto = Array.from({ length: 8 }, (_, i) => lap(i + 1, 1000, 320));
+    expect(matchLapsToPlan(auto, tenMinutes).match).toBe("none");
   });
 
   it("refuses a same-count coincidence that doesn't fit", () => {

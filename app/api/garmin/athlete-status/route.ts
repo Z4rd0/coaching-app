@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveCoachAthlete } from "@/lib/garmin-route";
-import { getGarminConnection } from "@/lib/garmin-tokens";
+import { getGarminConnection, getGarminConsent } from "@/lib/garmin-tokens";
+import { isAiAllowed } from "@/lib/garmin-consent";
 import { WORKOUT_IMPORT } from "@/lib/garmin-sync";
 
 /**
@@ -16,10 +17,15 @@ export async function GET(req: NextRequest) {
     if (athlete.status === 409) return NextResponse.json({ connected: false, canImportWorkouts: false });
     return athlete;
   }
-  const conn = await getGarminConnection(athlete.athleteUid);
+  const [conn, consent] = await Promise.all([
+    getGarminConnection(athlete.athleteUid),
+    getGarminConsent(athlete.athleteUid),
+  ]);
   const connected = !!conn && Date.now() < conn.refreshExpiresAt;
   return NextResponse.json({
     connected,
+    /** The athlete lets Claude read their Garmin data. */
+    aiAllowed: isAiAllowed(consent),
     canImportWorkouts: connected && (conn!.permissions ?? []).includes(WORKOUT_IMPORT),
   });
 }

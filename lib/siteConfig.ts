@@ -27,7 +27,7 @@ export const site = {
   },
 
   /** Data dell'ultima revisione dei testi legali. */
-  lastUpdated: { it: "14 dicembre 2026", en: "14 December 2026" },
+  lastUpdated: { it: "18 dicembre 2026", en: "18 December 2026" },
 } as const;
 
 export function hasPlaceholders(): boolean {
