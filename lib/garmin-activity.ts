@@ -9,13 +9,14 @@
  * with several running sessions, by what was sent to Garmin, the activity
  * name and the duration).
  *
- * Garmin data must never be used to train or evaluate AI models: nothing here
- * (or in the log it produces) is sent to an AI service.
+ * Garmin data must never be used to train or evaluate AI models, and is read by
+ * Claude only with the athlete's separate consent (see garmin-consent.ts).
  */
 import { normalizeSession } from "./segments";
-import { garminWorkoutName, sessionDateISO } from "./garmin-workout";
+import { garminWorkoutName, sessionDateISO, workoutSummary } from "./garmin-workout";
 import { matchLapsToPlan } from "./lap-matching";
-import type { CardioLog, Cycle, Lap, LogSource, Session, WorkoutLog } from "@/types";
+import { pacePer100m, sessionFitsSport, speedKmh, sportHint, sportOfGarminType } from "./activity-sport";
+import type { ActivitySport, CardioLog, Cycle, Lap, LogSource, Session, WorkoutLog } from "@/types";
 
 // ─── Push payload ─────────────────────────────────────────────────────────────
 
@@ -93,6 +94,13 @@ export interface GarminActivity {
   averageHeartRateInBeatsPerMinute?: number;
   maxHeartRateInBeatsPerMinute?: number;
   activeKilocalories?: number;
+  averageRunCadenceInStepsPerMinute?: number;
+  maxRunCadenceInStepsPerMinute?: number;
+  averageBikeCadenceInRoundsPerMinute?: number;
+  maxBikeCadenceInRoundsPerMinute?: number;
+  averageSwimCadenceInStrokesPerMinute?: number;
+  totalElevationGainInMeters?: number;
+  totalElevationLossInMeters?: number;
   deviceName?: string;
   isParent?: boolean;
   manual?: boolean;
@@ -125,10 +133,17 @@ export function parseGarminActivity(raw: Record<string, unknown>): GarminActivit
     averageHeartRateInBeatsPerMinute: num(raw.averageHeartRateInBeatsPerMinute),
     maxHeartRateInBeatsPerMinute: num(raw.maxHeartRateInBeatsPerMinute),
     activeKilocalories: num(raw.activeKilocalories),
+    averageRunCadenceInStepsPerMinute: num(raw.averageRunCadenceInStepsPerMinute),
+    maxRunCadenceInStepsPerMinute: num(raw.maxRunCadenceInStepsPerMinute),
+    averageBikeCadenceInRoundsPerMinute: num(raw.averageBikeCadenceInRoundsPerMinute),
+    maxBikeCadenceInRoundsPerMinute: num(raw.maxBikeCadenceInRoundsPerMinute),
+    averageSwimCadenceInStrokesPerMinute: num(raw.averageSwimCadenceInStrokesPerMinute),
+    totalElevationGainInMeters: num(raw.totalElevationGainInMeters),
+    totalElevationLossInMeters: num(raw.totalElevationLossInMeters),
     deviceName: str(raw.deviceName),
     isParent: bool(raw.isParent),
     manual: bool(raw.manual),
-    laps: parseComputedLaps(raw.computedLaps),
+    laps: parseComputedLaps(raw.computedLaps, num(raw.averageRunCadenceInStepsPerMinute)),
   };
   const a: GarminActivity = {
     summaryId,
@@ -143,14 +158,44 @@ export function parseGarminActivity(raw: Record<string, unknown>): GarminActivit
   return a;
 }
 
+/**
+ * Garmin's samples count one foot only (~90) while the activity summary counts
+ * both (~180). Laps are doubled when they sit at about half the summary, so
+ * a device that already sends both feet is left alone.
+ */
+export function bothFeetCadence(laps: Lap[], activityCadence: number | undefined): Lap[] {
+  let sum = 0;
+  let sec = 0;
+  for (const l of laps) {
+    if (!l.avgCadence) continue;
+    sum += l.avgCadence * l.elapsedSec;
+    sec += l.elapsedSec;
+  }
+  if (!activityCadence || sec === 0) return laps;
+  const ratio = activityCadence / (sum / sec);
+  if (ratio < 1.7 || ratio > 2.3) return laps;
+  return laps.map((l) => (l.avgCadence ? { ...l, avgCadence: l.avgCadence * 2 } : l));
+}
+
+/** Laps without a start (stored before it was recorded) get it from the laps
+ *  before them: laps are contiguous in timer time. */
+function withStarts(laps: Lap[]): Lap[] {
+  let t = 0;
+  return laps.map((l) => {
+    const startSec = l.startSec ?? t;
+    t = startSec + l.elapsedSec;
+    return { ...l, startSec };
+  });
+}
+
 /** Laps we computed and stored ourselves (reduceActivityDetail). */
-function parseComputedLaps(v: unknown): Lap[] | undefined {
+function parseComputedLaps(v: unknown, activityCadence: number | undefined): Lap[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const laps = v.filter(
     (l): l is Lap =>
       isRecord(l) && typeof l.index === "number" && typeof l.distanceM === "number" && typeof l.elapsedSec === "number"
   );
-  return laps.length > 0 ? laps : undefined;
+  return laps.length > 0 ? bothFeetCadence(withStarts(laps), activityCadence) : undefined;
 }
 
 // ─── Laps (Activity Details) ──────────────────────────────────────────────────
@@ -175,7 +220,8 @@ function parseSamples(v: unknown): Sample[] {
       dist: num(r.totalDistanceInMeters),
       timer: num(r.timerDurationInSeconds),
       hr: num(r.heartRate),
-      cadence: num(r.stepsPerMinute),
+      // Each sport fills its own field.
+      cadence: num(r.stepsPerMinute) ?? num(r.bikeCadenceInRPM) ?? num(r.swimCadenceInStrokesPerMinute),
     });
   }
   return out.sort((a, b) => a.t - b.t);
@@ -241,6 +287,7 @@ export function lapsFromDetails(samplesRaw: unknown, lapsRaw: unknown): Lap[] {
   const end = samples[samples.length - 1].t;
   const hasTimer = samples.some((s) => s.timer !== undefined);
 
+  const zero = hasTimer ? 0 : samples[0].t;
   const laps: Lap[] = [];
   for (let i = 0; i < starts.length; i++) {
     const from = starts[i];
@@ -253,7 +300,8 @@ export function lapsFromDetails(samplesRaw: unknown, lapsRaw: unknown): Lap[] {
       ? (cumulativeAt(samples, "timer", to) ?? 0) - (cumulativeAt(samples, "timer", from) ?? 0)
       : to - from;
     const elapsedSec = Math.max(0, Math.round(elapsed));
-    const lap: Lap = { index: laps.length + 1, distanceM: Math.round(distanceM), elapsedSec };
+    const startSec = Math.max(0, Math.round((hasTimer ? cumulativeAt(samples, "timer", from) ?? 0 : from) - zero));
+    const lap: Lap = { index: laps.length + 1, distanceM: Math.round(distanceM), elapsedSec, startSec };
     if (distanceM >= 10 && elapsedSec > 0) {
       const secPerKm = elapsedSec / (distanceM / 1000);
       if (secPerKm < 3600) lap.avgPaceMinPerKm = paceFromSecPerKm(secPerKm);
@@ -287,23 +335,10 @@ export function reduceActivityDetail(raw: Record<string, unknown>): Record<strin
   return out;
 }
 
-/** Garmin's running activity types (Activity API, Appendix A). */
-export const RUNNING_ACTIVITY_TYPES: ReadonlySet<string> = new Set([
-  "RUNNING",
-  "INDOOR_RUNNING",
-  "OBSTACLE_RUN",
-  "STREET_RUNNING",
-  "TRACK_RUNNING",
-  "TRAIL_RUNNING",
-  "TREADMILL_RUNNING",
-  "ULTRA_RUN",
-  "VIRTUAL_RUN",
-]);
-
-/** A run we turn into a log. A multisport parent is only a container: its
- *  running leg arrives as a child activity of its own. */
-export const isImportableRun = (a: GarminActivity) =>
-  RUNNING_ACTIVITY_TYPES.has(a.activityType) && !a.isParent && a.durationInSeconds > 0;
+/** The sport of an activity we turn into a log, or undefined. A multisport
+ *  parent is only a container: its legs arrive as activities of their own. */
+export const importableSport = (a: GarminActivity): ActivitySport | undefined =>
+  !a.isParent && a.durationInSeconds > 0 ? sportOfGarminType(a.activityType) : undefined;
 
 /**
  * The day the run happened on the athlete's watch, "YYYY-MM-DD". The offset
@@ -331,9 +366,31 @@ export function activityToCardioLog(a: GarminActivity): CardioLog {
   if (a.averageHeartRateInBeatsPerMinute) c.avgHeartRate = Math.round(a.averageHeartRateInBeatsPerMinute);
   if (a.maxHeartRateInBeatsPerMinute) c.maxHeartRate = Math.round(a.maxHeartRateInBeatsPerMinute);
   if (a.distanceInMeters) c.distanceMeters = Math.round(a.distanceInMeters);
-  const pace = speedToPaceString(a.averageSpeedInMetersPerSecond);
-  if (pace) c.avgPaceMinPerKm = pace;
+  const sport = sportOfGarminType(a.activityType);
+  const speed = a.averageSpeedInMetersPerSecond;
+  if (speed && speed > 0) {
+    if (sport === "cycling") c.avgSpeedKmh = speedKmh(speed);
+    else if (sport === "swimming") c.avgPacePer100m = pacePer100m(speed);
+    else if (sport === "running" || sport === "hiking") {
+      const pace = speedToPaceString(speed);
+      if (pace) c.avgPaceMinPerKm = pace;
+    }
+  }
   if (a.activeKilocalories) c.calories = Math.round(a.activeKilocalories);
+  c.durationSec = Math.round(a.durationInSeconds);
+  // 0 m is a real measure (a flat run), unlike a 0 bpm heart rate.
+  if (a.totalElevationGainInMeters !== undefined) c.elevationGainM = Math.round(a.totalElevationGainInMeters);
+  if (a.totalElevationLossInMeters !== undefined) c.elevationLossM = Math.round(a.totalElevationLossInMeters);
+  const cadence =
+    sport === "cycling"
+      ? a.averageBikeCadenceInRoundsPerMinute
+      : sport === "swimming"
+        ? a.averageSwimCadenceInStrokesPerMinute
+        : a.averageRunCadenceInStepsPerMinute;
+  const maxCadence =
+    sport === "cycling" ? a.maxBikeCadenceInRoundsPerMinute : sport === "swimming" ? undefined : a.maxRunCadenceInStepsPerMinute;
+  if (cadence) c.avgCadence = Math.round(cadence);
+  if (maxCadence) c.maxCadence = Math.round(maxCadence);
   return c;
 }
 
@@ -348,10 +405,11 @@ export interface CandidateSession {
   session: Session;
 }
 
-/** Endurance sessions (the ones a run can fulfil) of a program dated `date`. */
-export function runningSessionsOn(
-  program: { id: string; startDate?: string; cycles: Cycle[] },
-  date: string
+/** Endurance sessions of a program dated `date` that `sport` can fulfil. */
+export function sessionsOn(
+  program: { id: string; startDate?: string; sport?: string; cycles: Cycle[] },
+  date: string,
+  sport: ActivitySport
 ): CandidateSession[] {
   const out: CandidateSession[] = [];
   for (const cycle of program.cycles ?? [])
@@ -359,6 +417,7 @@ export function runningSessionsOn(
       for (const session of week.sessions ?? []) {
         if (!session.id || session.type === "rest") continue;
         if (!normalizeSession(session).some((s) => s.kind === "endurance")) continue;
+        if (!sessionFitsSport(session, program.sport, sport)) continue;
         if (sessionDateISO(program, session.id) === date) {
           out.push({ programId: program.id, sessionId: session.id, session });
         }
@@ -400,15 +459,31 @@ export interface DayLog {
   sessionId?: string;
   sessionType?: string;
   actualDurationMin?: number;
+  distanceMeters?: number;
+  title?: string;
   /** "garmin" for logs this import wrote. */
   provider?: string;
 }
 
 /** Same run when durations agree within this fraction. */
 export const DUPLICATE_DURATION_TOLERANCE = 0.15;
+/** Looser: typed distances are often rounded. */
+export const DUPLICATE_DISTANCE_TOLERANCE = 0.25;
 
 const similarDuration = (a: number | undefined, b: number) =>
   typeof a === "number" && a > 0 && Math.abs(a - b) <= DUPLICATE_DURATION_TOLERANCE * Math.max(a, b);
+
+/** Could a hand-typed log be this activity, as far as sport and distance say?
+ *  Keeps an hour's ride from being taken for the hour's run logged that day. */
+function sameKind(l: DayLog, a: GarminActivity): boolean {
+  const hint = sportHint(l.title);
+  if (hint && hint !== sportOfGarminType(a.activityType)) return false;
+  if (!l.distanceMeters || !a.distanceInMeters) return true;
+  return (
+    Math.abs(l.distanceMeters - a.distanceInMeters) <=
+    DUPLICATE_DISTANCE_TOLERANCE * Math.max(l.distanceMeters, a.distanceInMeters)
+  );
+}
 
 export type ImportDecision =
   | { action: "create"; match: CandidateSession | null }
@@ -452,7 +527,8 @@ export function decideImport(
       l.provider !== "garmin" &&
       !l.sessionId &&
       (l.sessionType ?? "cardio") === "cardio" &&
-      similarDuration(l.actualDurationMin, minutes)
+      similarDuration(l.actualDurationMin, minutes) &&
+      sameKind(l, activity)
   );
   if (similar) return { action: "duplicate", logId: similar.id, reason: "similar_free_log" };
 
@@ -463,6 +539,14 @@ export function decideImport(
 
 /** Placeholder RPE when the session has no valid target. */
 export const DEFAULT_IMPORT_RPE = 5;
+
+/** The session copied on the log. Untitled sessions get the work summary the
+ *  watch showed ("3x10' @4:50-5:10 rec 2'"), so the log has a name. */
+export function titledSession(session: Session): Session {
+  if (session.title?.trim()) return session;
+  const title = workoutSummary(session);
+  return title ? { ...session, title } : session;
+}
 
 export type GarminLogData = Omit<WorkoutLog, "id" | "createdAt" | "date">;
 
@@ -487,12 +571,13 @@ export function buildGarminLog(
   if (activity.deviceName) source.deviceName = activity.deviceName;
 
   const cardio = activityToCardioLog(activity);
+  const sport = sportOfGarminType(activity.activityType);
   return {
     ...(match
       ? {
           programId: match.programId,
           sessionRef: { sessionId: match.sessionId, dayOfWeek: match.session.dayOfWeek },
-          plannedSession: match.session,
+          plannedSession: titledSession(match.session),
         }
       : {}),
     actualDurationMin: activityDurationMin(activity),
@@ -504,7 +589,8 @@ export function buildGarminLog(
     writtenBy,
     sessionType: match?.session.type ?? "cardio",
     ...(Object.keys(cardio).length > 0 ? { cardioLog: cardio } : {}),
-    ...lapsForLog(activity.laps, match?.session),
+    ...lapsForLog(activity.laps, match?.session, sport),
+    ...(sport ? { activitySport: sport } : {}),
     source,
   };
 }
@@ -513,9 +599,19 @@ export function buildGarminLog(
  *  into a log. Empty when there are no laps. */
 export function lapsForLog(
   laps: Lap[] | undefined,
-  plannedSession: Session | undefined
+  plannedSession: Session | undefined,
+  sport?: ActivitySport
 ): { laps?: Lap[]; lapMatch?: "exact" | "aligned" } {
   if (!laps?.length) return {};
   const m = matchLapsToPlan(laps, plannedSession);
+  // min/km means nothing on a bike or in the water, and would enter the
+  // running bests: those laps keep distance and time, shown in their own unit.
+  if (sport && sport !== "running" && sport !== "hiking") {
+    m.laps = m.laps.map((l) => {
+      const lap = { ...l };
+      delete lap.avgPaceMinPerKm;
+      return lap;
+    });
+  }
   return { laps: m.laps, ...(m.match === "none" ? {} : { lapMatch: m.match }) };
 }

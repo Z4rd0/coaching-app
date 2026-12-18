@@ -8,13 +8,14 @@ import {
   extractPushedActivities,
   garminLogId,
   inboxDocId,
-  isImportableRun,
+  importableSport,
   lapsFromDetails,
   reduceActivityDetail,
   parseGarminActivity,
   pickSession,
-  runningSessionsOn,
+  sessionsOn,
   speedToPaceString,
+  titledSession,
   DEFAULT_IMPORT_RPE,
   type CandidateSession,
   type DayLog,
@@ -136,19 +137,19 @@ describe("parseGarminActivity", () => {
   });
 });
 
-describe("isImportableRun", () => {
-  it("accepts the running family only", () => {
+describe("importableSport", () => {
+  it("names the sport, or nothing for what we leave out", () => {
     for (const t of ["RUNNING", "TRAIL_RUNNING", "TREADMILL_RUNNING", "TRACK_RUNNING", "VIRTUAL_RUN"]) {
-      expect(isImportableRun(activity({ activityType: t }))).toBe(true);
+      expect(importableSport(activity({ activityType: t }))).toBe("running");
     }
-    for (const t of ["CYCLING", "WALKING", "STRENGTH_TRAINING", "MULTI_SPORT"]) {
-      expect(isImportableRun(activity({ activityType: t }))).toBe(false);
+    for (const t of ["WALKING", "STRENGTH_TRAINING", "MULTI_SPORT"]) {
+      expect(importableSport(activity({ activityType: t }))).toBeUndefined();
     }
   });
 
   it("skips multisport parents and empty runs", () => {
-    expect(isImportableRun(activity({ isParent: true }))).toBe(false);
-    expect(isImportableRun(activity({ durationInSeconds: 0 }))).toBe(false);
+    expect(importableSport(activity({ isParent: true }))).toBeUndefined();
+    expect(importableSport(activity({ durationInSeconds: 0 }))).toBeUndefined();
   });
 });
 
@@ -190,14 +191,29 @@ describe("activityToCardioLog", () => {
           averageHeartRateInBeatsPerMinute: 149.6,
           maxHeartRateInBeatsPerMinute: 171.2,
           activeKilocalories: 612.4,
+          averageRunCadenceInStepsPerMinute: 180.875,
+          maxRunCadenceInStepsPerMinute: 191,
+          totalElevationGainInMeters: 0,
+          totalElevationLossInMeters: 92.4,
         })
       )
-    ).toEqual({ distanceMeters: 10013, avgPaceMinPerKm: "4:30", avgHeartRate: 150, maxHeartRate: 171, calories: 612 });
-    expect(activityToCardioLog(activity())).toEqual({});
+    ).toEqual({
+      distanceMeters: 10013,
+      avgPaceMinPerKm: "4:30",
+      avgHeartRate: 150,
+      maxHeartRate: 171,
+      calories: 612,
+      durationSec: 2700,
+      elevationGainM: 0,
+      elevationLossM: 92,
+      avgCadence: 181,
+      maxCadence: 191,
+    });
+    expect(activityToCardioLog(activity())).toEqual({ durationSec: 2700 });
   });
 });
 
-describe("runningSessionsOn", () => {
+describe("sessionsOn", () => {
   it("finds endurance sessions on that date, dated by weekday or pinned", () => {
     const tue = session("tue");
     const pinned = session("pinned", { dayOfWeek: 4, scheduledDate: "2026-12-15" });
@@ -205,14 +221,14 @@ describe("runningSessionsOn", () => {
     const strength = session("gym", { type: "strength", sport: undefined, segments: [] });
     const rest = session("rest", { type: "rest" });
     const noId = session("x", { id: undefined });
-    const found = runningSessionsOn(program([tue, pinned, thu, strength, rest, noId]), "2026-12-15");
+    const found = sessionsOn(program([tue, pinned, thu, strength, rest, noId]), "2026-12-15", "running");
     expect(found.map((c) => c.sessionId)).toEqual(["tue", "pinned"]);
     expect(found[0].programId).toBe("p1");
   });
 
   it("finds nothing without a start date (sessions can't be dated)", () => {
     const p = { ...program([session("tue")]), startDate: undefined };
-    expect(runningSessionsOn(p, "2026-12-15")).toEqual([]);
+    expect(sessionsOn(p, "2026-12-15", "running")).toEqual([]);
   });
 });
 
@@ -329,7 +345,7 @@ describe("buildGarminLog", () => {
     expect(log).not.toHaveProperty("programId");
     expect(log).not.toHaveProperty("sessionRef");
     expect(log).not.toHaveProperty("plannedSession");
-    expect(log).not.toHaveProperty("cardioLog");
+    expect(log.cardioLog).toEqual({ durationSec: 2700 });
     expect(log.perceivedRPE).toBe(DEFAULT_IMPORT_RPE);
     expect(log.sessionType).toBe("cardio");
     expect(log.writtenBy).toBe("coach");
@@ -383,10 +399,10 @@ describe("lapsFromDetails", () => {
   it("splits reps and recoveries with distance, time, pace and HR", () => {
     const laps = lapsFromDetails(samples, lapStarts);
     expect(laps).toHaveLength(4);
-    expect(laps[0]).toEqual({ index: 1, distanceM: 1000, elapsedSec: 240, avgPaceMinPerKm: "4:00", avgHR: 150, maxHR: 150, avgCadence: 170 });
+    expect(laps[0]).toEqual({ index: 1, distanceM: 1000, elapsedSec: 240, startSec: 0, avgPaceMinPerKm: "4:00", avgHR: 150, maxHR: 150, avgCadence: 170 });
     expect(laps[1]).toMatchObject({ index: 2, distanceM: 180, elapsedSec: 90, avgHR: 120 });
     expect(laps[2]).toMatchObject({ distanceM: 1000, elapsedSec: 240, avgPaceMinPerKm: "4:00", avgHR: 160 });
-    expect(laps[3]).toMatchObject({ index: 4, elapsedSec: 90, avgHR: 125 });
+    expect(laps[3]).toMatchObject({ index: 4, elapsedSec: 90, startSec: 570, avgHR: 125 });
   });
 
   it("uses timer time, so a pause inside a lap doesn't count", () => {
@@ -410,7 +426,43 @@ describe("lapsFromDetails", () => {
       delete copy.timerDurationInSeconds;
       return copy;
     });
-    expect(lapsFromDetails(noTimer, lapStarts)[1].elapsedSec).toBe(90);
+    expect(lapsFromDetails(noTimer, lapStarts)[1]).toMatchObject({ elapsedSec: 90, startSec: 240 });
+  });
+});
+
+describe("stored laps", () => {
+  const parse = (cadences: number[], activityCadence?: number) =>
+    parseGarminActivity({
+      summaryId: "1",
+      activityType: "RUNNING",
+      startTimeInSeconds: 1,
+      durationInSeconds: 600,
+      ...(activityCadence ? { averageRunCadenceInStepsPerMinute: activityCadence } : {}),
+      computedLaps: cadences.map((avgCadence, i) => ({ index: i + 1, distanceM: 900, elapsedSec: 300, avgCadence })),
+    })!.laps!;
+
+  it("counts both feet when the samples counted one", () => {
+    expect(parse([87, 93], 180.9).map((l) => l.avgCadence)).toEqual([174, 186]);
+  });
+  it("leaves cadence alone when it already agrees, or can't be checked", () => {
+    expect(parse([174, 186], 180.9).map((l) => l.avgCadence)).toEqual([174, 186]);
+    expect(parse([87, 93]).map((l) => l.avgCadence)).toEqual([87, 93]);
+  });
+  it("fills the start of laps stored without it", () => {
+    expect(parse([87, 93]).map((l) => l.startSec)).toEqual([0, 300]);
+  });
+});
+
+describe("titledSession", () => {
+  it("names an untitled session after its work and keeps a real title", () => {
+    const main: EnduranceSegment = {
+      ...run,
+      format: "intervals",
+      steps: [{ reps: 3, work: { durationSec: 600, targetPace: "4:50-5:10/km" }, recovery: { durationSec: 120 } }],
+    };
+    const untitled = session("x", { title: "", segments: [main] });
+    expect(titledSession(untitled).title).toBe("3x10' @4:50-5:10 rec 2'");
+    expect(titledSession({ ...untitled, title: "Soglia" }).title).toBe("Soglia");
   });
 });
 
@@ -453,5 +505,47 @@ describe("reduceActivityDetail", () => {
     ];
     expect(buildGarminLog(activity({ laps }), null, "athlete").laps).toEqual(laps);
     expect(buildGarminLog(activity(), null, "athlete")).not.toHaveProperty("laps");
+  });
+});
+
+describe("other sports", () => {
+  const ride = activity({
+    activityType: "ROAD_BIKING",
+    distanceInMeters: 25000,
+    averageSpeedInMetersPerSecond: 25000 / 2700,
+    averageBikeCadenceInRoundsPerMinute: 84.6,
+  });
+
+  it("a ride has speed and rpm, no running pace, on the log or its laps", () => {
+    const laps = [
+      { index: 1, distanceM: 10000, elapsedSec: 1100, avgPaceMinPerKm: "1:50" },
+      { index: 2, distanceM: 15000, elapsedSec: 1600, avgPaceMinPerKm: "1:47" },
+    ];
+    const log = buildGarminLog({ ...ride, laps }, null, "athlete");
+    expect(log).toMatchObject({ activitySport: "cycling", sessionType: "cardio" });
+    expect(log.cardioLog).toEqual({ distanceMeters: 25000, avgSpeedKmh: 33.3, durationSec: 2700, avgCadence: 85 });
+    expect(log.laps!.every((l) => !("avgPaceMinPerKm" in l))).toBe(true);
+  });
+
+  it("a swim has a pace per 100 m", () => {
+    const swim = activity({ activityType: "LAP_SWIMMING", distanceInMeters: 1500, averageSpeedInMetersPerSecond: 1500 / 2700 });
+    expect(activityToCardioLog(swim)).toEqual({ distanceMeters: 1500, avgPacePer100m: "3:00", durationSec: 2700 });
+  });
+
+  it("fulfils only sessions of its sport", () => {
+    const p = program([session("r"), session("b", { sport: undefined, title: "Bici Z2" })]);
+    const ids = (sport: "running" | "cycling" | "swimming") => sessionsOn(p, "2026-12-15", sport).map((c) => c.sessionId);
+    expect(ids("running")).toEqual(["r"]);
+    expect(ids("cycling")).toEqual(["b"]);
+    expect(ids("swimming")).toEqual([]);
+  });
+
+  it("isn't mistaken for a hand-typed run of the same length", () => {
+    const base = { id: "m", actualDurationMin: 45, sessionType: "cardio" };
+    const action = (l: DayLog) => decideImport([], [l], ride, none).action;
+    expect(action({ ...base, distanceMeters: 9000 })).toBe("create");
+    expect(action({ ...base, title: "Corsa facile" })).toBe("create");
+    expect(action({ ...base, distanceMeters: 24000 })).toBe("duplicate");
+    expect(action(base)).toBe("duplicate");
   });
 });
