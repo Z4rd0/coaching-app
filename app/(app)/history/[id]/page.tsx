@@ -12,6 +12,7 @@ import LoadingSpinner from "@/components/LoadingSpinner";
 import LogEditModal from "@/components/LogEditModal";
 import LogDetailBody from "@/components/LogDetailBody";
 import { Timestamp } from "firebase/firestore";
+import { logTitle } from "@/lib/log-title";
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
@@ -102,7 +103,7 @@ export default function LogDetailPage() {
             {format(log.date.toDate(), "EEEE d MMMM yyyy", { locale: it })}
           </p>
           <h1 className="text-xl font-bold text-white">
-            {log.plannedSession?.title || "Sessione libera"}
+            {logTitle(log)}
           </h1>
           {log.plannedSession && (
             <span className="text-xs text-slate-400">{SESSION_TYPE_LABELS[log.plannedSession.type]}</span>

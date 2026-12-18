@@ -1,13 +1,33 @@
 "use client";
 
-import type { WorkoutLog } from "@/types";
+import type { Lap, WorkoutLog } from "@/types";
 import { MOOD_LABELS, ENERGY_LABELS } from "@/types";
+import { cadenceUnit, cardioSpeed, lapSpeed } from "@/lib/activity-sport";
 import SegmentView from "@/components/SegmentView";
 import { normalizeSession } from "@/lib/segments";
-import { paceVerdict, repSummary, targetText } from "@/lib/lap-matching";
+import { groupLaps, mergeLaps, paceVerdict, repSummary, targetText } from "@/lib/lap-matching";
 
 const VERDICT_CLASS = { ok: "text-green-400", slow: "text-amber-400", fast: "text-sky-400" } as const;
 const VERDICT_TITLE = { ok: "Nel passo previsto", slow: "Più lento del previsto", fast: "Più veloce del previsto" } as const;
+
+const fmtTime = (sec: number) => {
+  const h = Math.floor(sec / 3600);
+  const mmss = `${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+  return h ? `${h}:${mmss}` : mmss;
+};
+
+/** Table rows: a planned step split over several laps shows its total first,
+ *  then the laps it is made of. */
+function lapRows(laps: Lap[]): { lap: Lap; name: string; part: boolean }[] {
+  return groupLaps(laps).flatMap((g) =>
+    g.length === 1
+      ? [{ lap: g[0], name: String(g[0].index), part: false }]
+      : [
+          { lap: mergeLaps(g), name: `${g[0].index}–${g[g.length - 1].index}`, part: false },
+          ...g.map((lap) => ({ lap, name: String(lap.index), part: true })),
+        ]
+  );
+}
 
 const ZONE_COLOR = ["bg-blue-500", "bg-green-500", "bg-yellow-400", "bg-orange-400", "bg-red-500"];
 const ZONE_LABEL = ["Z1 Recupero", "Z2 Aerobica", "Z3 Soglia", "Z4 Anaerobica", "Z5 Massimale"];
@@ -197,8 +217,20 @@ export default function LogDetailBody({
             {log.cardioLog.avgHeartRate && <MetricRow icon="❤️" label="FC media" value={`${log.cardioLog.avgHeartRate} bpm`} />}
             {log.cardioLog.maxHeartRate && <MetricRow icon="🔺" label="FC max" value={`${log.cardioLog.maxHeartRate} bpm`} />}
             {log.cardioLog.distanceMeters && <MetricRow icon="📍" label="Distanza" value={`${(log.cardioLog.distanceMeters / 1000).toFixed(2)} km`} />}
-            {log.cardioLog.avgPaceMinPerKm && <MetricRow icon="⏱" label="Passo medio" value={`${log.cardioLog.avgPaceMinPerKm} /km`} />}
+            {(() => {
+              const speed = cardioSpeed(log.cardioLog);
+              return speed && <MetricRow icon="⏱" label={speed.label} value={speed.value} />;
+            })()}
             {log.cardioLog.calories && <MetricRow icon="🔥" label="Calorie" value={`${log.cardioLog.calories} kcal`} />}
+            {log.cardioLog.durationSec && <MetricRow icon="⏲" label="Tempo" value={fmtTime(log.cardioLog.durationSec)} />}
+            {log.cardioLog.elevationGainM != null && (
+              <MetricRow
+                icon="⛰"
+                label="Dislivello"
+                value={`+${log.cardioLog.elevationGainM} m${log.cardioLog.elevationLossM != null ? ` / −${log.cardioLog.elevationLossM} m` : ""}`}
+              />
+            )}
+            {log.cardioLog.avgCadence && <MetricRow icon="👟" label="Cadenza media" value={`${log.cardioLog.avgCadence} ${cadenceUnit(log.activitySport)}`} />}
           </div>
           {zones && totalZoneMin > 0 && <ZoneBar zones={zones} total={totalZoneMin} />}
         </div>
@@ -313,26 +345,29 @@ export default function LogDetailBody({
                   )}
                   <th className="px-2 py-2 text-right font-medium text-slate-500">Dist.</th>
                   <th className="px-2 py-2 text-right font-medium text-slate-500">Tempo</th>
-                  <th className="px-2 py-2 text-right font-medium text-slate-500">Passo</th>
+                  <th className="px-2 py-2 text-right font-medium text-slate-500">
+                    {log.activitySport === "cycling" ? "Velocità" : "Passo"}
+                  </th>
                   <th className="px-2 py-2 text-right font-medium text-slate-500">FC media</th>
                   <th className="px-2 py-2 text-right font-medium text-slate-500">FC max</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/40">
-                {log.laps.map((lap) => {
+                {lapRows(log.laps).map(({ lap, name, part }) => {
                   const isFast = log.laps!.length > 2 && lap.avgPaceMinPerKm
                     ? lap.avgPaceMinPerKm === [...log.laps!]
                         .filter(l => l.avgPaceMinPerKm)
                         .sort((a, b) => a.avgPaceMinPerKm!.localeCompare(b.avgPaceMinPerKm!))[0]?.avgPaceMinPerKm
                     : false;
-                  const verdict = paceVerdict(lap);
-                  const isRep = lap.planned?.kind === "work";
+                  // A piece of a rep isn't judged: its whole is, in the row above.
+                  const verdict = part || (log.activitySport && log.activitySport !== "running") ? undefined : paceVerdict(lap);
+                  const isRep = !part && lap.planned?.kind === "work";
                   return (
-                    <tr key={lap.index} className={isRep ? "bg-slate-700/30" : isFast && !hasPlannedLaps ? "bg-primary/5" : ""}>
-                      <td className="px-4 py-2.5 text-slate-400 font-medium">{lap.index}</td>
+                    <tr key={`${name}${part ? "p" : ""}`} className={part ? "opacity-60" : isRep ? "bg-slate-700/30" : isFast && !hasPlannedLaps ? "bg-primary/5" : ""}>
+                      <td className={`py-2.5 text-slate-400 font-medium whitespace-nowrap ${part ? "pl-6 pr-2" : "px-4"}`}>{name}</td>
                       {hasPlannedLaps && (
                         <td className="px-2 py-2.5 text-left">
-                          {lap.planned ? (
+                          {part ? null : lap.planned ? (
                             <>
                               <span className={isRep ? "text-white font-medium" : "text-slate-400"}>{lap.planned.label}</span>
                               {targetText(lap.planned) && (
@@ -350,13 +385,13 @@ export default function LogDetailBody({
                           : `${lap.distanceM} m`}
                       </td>
                       <td className="px-2 py-2.5 text-right text-white font-medium tabular-nums">
-                        {`${String(Math.floor(lap.elapsedSec / 60)).padStart(2,"0")}:${String(lap.elapsedSec % 60).padStart(2,"0")}`}
+                        {fmtTime(lap.elapsedSec)}
                       </td>
                       <td
                         className={`px-2 py-2.5 text-right font-medium tabular-nums ${verdict ? VERDICT_CLASS[verdict] : isFast ? "text-primary" : "text-slate-300"}`}
                         title={verdict ? VERDICT_TITLE[verdict] : undefined}
                       >
-                        {lap.avgPaceMinPerKm ? `${lap.avgPaceMinPerKm}/km` : "—"}
+                        {lapSpeed(lap, log.activitySport) ?? "—"}
                       </td>
                       <td className="px-2 py-2.5 text-right text-slate-300 tabular-nums">
                         {lap.avgHR ? `${lap.avgHR}` : "—"}

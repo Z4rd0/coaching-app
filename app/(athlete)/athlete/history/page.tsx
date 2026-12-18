@@ -56,6 +56,7 @@ interface ProgressionSeries {
 
 function buildProgression(logs: WorkoutLog[]): ProgressionSeries[] {
   const withLaps = logs
+    .filter((l) => !l.activitySport || l.activitySport === "running")
     .filter((l) => l.laps && l.laps.length > 0 && l.laps.some((lap) => lap.avgPaceMinPerKm))
     .sort((a, b) => a.date.toMillis() - b.date.toMillis());
 

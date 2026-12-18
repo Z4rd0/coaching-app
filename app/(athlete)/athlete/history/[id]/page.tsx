@@ -12,6 +12,7 @@ import { SESSION_TYPE_LABELS } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import LogEditModal from "@/components/LogEditModal";
 import LogDetailBody from "@/components/LogDetailBody";
+import { logTitle } from "@/lib/log-title";
 
 export default function AthleteLogDetailPage() {
   const { user, athleteAccess } = useAuth();
@@ -100,7 +101,7 @@ export default function AthleteLogDetailPage() {
             {format(log.date.toDate(), "EEEE d MMMM yyyy", { locale: it })}
           </p>
           <h1 className="text-xl font-bold text-white">
-            {log.plannedSession?.title || "Sessione libera"}
+            {logTitle(log)}
           </h1>
           {log.plannedSession && (
             <span className="text-xs text-slate-400">{SESSION_TYPE_LABELS[log.plannedSession.type]}</span>

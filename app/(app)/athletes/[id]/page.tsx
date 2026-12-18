@@ -8,6 +8,7 @@ import { getAthlete, getAthletePrograms, getLogs, updateAthlete } from "@/lib/fi
 import { loadSummary, type LoadSummary } from "@/lib/load";
 import LoadCard from "@/components/LoadCard";
 import { buildSingleLogExport, buildFullExport, downloadMarkdown } from "@/lib/exportLogs";
+import { aiBlockedMessage, useCanShareWithAi } from "@/lib/use-garmin-ai";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "";
 import type { Athlete, AthleteProgram, WorkoutLog } from "@/types";
@@ -15,6 +16,7 @@ import { SESSION_TYPE_LABELS } from "@/types";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
+import { logTitle } from "@/lib/log-title";
 
 const inputCls = "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary";
 
@@ -33,6 +35,7 @@ export default function AthleteDetailPage() {
   const [deleting, setDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [exportingAll, setExportingAll] = useState(false);
+  const canShareWithAi = useCanShareWithAi(id);
   const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
 
   // Edit form state
@@ -120,6 +123,7 @@ export default function AthleteDetailPage() {
 
   const handleCopyLog = async (log: WorkoutLog) => {
     if (!athlete) return;
+    if (!canShareWithAi(log)) return window.alert(aiBlockedMessage(log));
     const content = buildSingleLogExport(log, athlete);
     await navigator.clipboard.writeText(content);
     setCopiedLogId(log.id);
@@ -347,7 +351,7 @@ export default function AthleteDetailPage() {
                 <div className="flex items-center gap-2">
                   <div className="flex-1 min-w-0">
                     <p className="text-white text-sm font-medium truncate">
-                      {log.plannedSession?.title || "Sessione libera"}
+                      {logTitle(log)}
                     </p>
                     <p className="text-slate-500 text-xs">
                       {format(log.date.toDate(), "EEE d MMM", { locale: it })}

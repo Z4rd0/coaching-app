@@ -1,6 +1,7 @@
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
 import type { WorkoutLog, Athlete, AthleteProgram } from "@/types";
+import { cadenceUnit, cardioSpeed } from "@/lib/activity-sport";
 import { MOOD_LABELS, ENERGY_LABELS, SESSION_TYPE_LABELS } from "@/types";
 
 function formatSingleLog(log: WorkoutLog): string {
@@ -45,7 +46,10 @@ function formatSingleLog(log: WorkoutLog): string {
     if (c.avgHeartRate) lines.push(`- FC media: ${c.avgHeartRate} bpm`);
     if (c.maxHeartRate) lines.push(`- FC max: ${c.maxHeartRate} bpm`);
     if (c.distanceMeters) lines.push(`- Distanza: ${(c.distanceMeters / 1000).toFixed(2)} km`);
-    if (c.avgPaceMinPerKm) lines.push(`- Passo medio: ${c.avgPaceMinPerKm} /km`);
+    const speed = cardioSpeed(c);
+    if (speed) lines.push(`- ${speed.label}: ${speed.value}`);
+    if (c.elevationGainM != null) lines.push(`- Dislivello: +${c.elevationGainM} m`);
+    if (c.avgCadence) lines.push(`- Cadenza media: ${c.avgCadence} ${cadenceUnit(log.activitySport)}`);
     if (c.calories) lines.push(`- Calorie: ${c.calories} kcal`);
     if (c.hrZoneMinutes) {
       const z = c.hrZoneMinutes;

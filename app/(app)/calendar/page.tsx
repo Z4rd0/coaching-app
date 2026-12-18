@@ -20,6 +20,7 @@ import { normalizeSession } from "@/lib/segments";
 import { sessionMeta } from "@/lib/sessionMeta";
 import SessionProfile from "@/components/SessionProfile";
 import Link from "next/link";
+import { logTitle } from "@/lib/log-title";
 
 const WEEK_DAYS = ["L", "M", "M", "G", "V", "S", "D"];
 
@@ -434,7 +435,7 @@ export default function CalendarPage() {
               >
                 <div className="w-2 h-8 bg-primary rounded-full" />
                 <div className="flex-1">
-                  <p className="text-sm font-medium text-white">{log.plannedSession?.title || "Sessione libera"}</p>
+                  <p className="text-sm font-medium text-white">{logTitle(log)}</p>
                   {/* D9 — RPE and mood are already collected; showing them here
                       turns "trained" into "how it went" without a tap. */}
                   <p className="text-xs text-slate-400">
