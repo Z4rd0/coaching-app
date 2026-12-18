@@ -2,6 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import GarminConsentDialog from "@/components/GarminConsentDialog";
+import {
+  GARMIN_AI_CONSENT_OPEN,
+  GARMIN_AI_CONSENT_TEXT,
+  GARMIN_AI_CONSENT_VERSION,
+  GARMIN_CONSENT_VERSION,
+  garminConsentText,
+} from "@/lib/garmin-consent";
 
 type Status = "loading" | "idle" | "connecting" | "connected" | "expired" | "error" | "denied";
 
@@ -12,13 +20,19 @@ type Status = "loading" | "idle" | "connecting" | "connected" | "expired" | "err
  */
 export default function GarminConnectCard({
   idleText = "Ricevi gli allenamenti del coach sul tuo orologio",
+  self = false,
 }: {
   /** Subtitle shown while not connected. */
   idleText?: string;
+  /** The coach connecting their own watch. */
+  self?: boolean;
 } = {}) {
   const { user } = useAuth();
   const [status, setStatus] = useState<Status>("loading");
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [aiAllowed, setAiAllowed] = useState(false);
+  const [consentError, setConsentError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -30,6 +44,7 @@ export default function GarminConnectCard({
           headers: { Authorization: `Bearer ${token}` },
         });
         const data = await res.json();
+        setAiAllowed(data.aiAllowed === true);
         if (data.connected) setStatus(data.expired ? "expired" : "connected");
         else if (param === "error") setStatus("error");
         else if (param === "denied") setStatus("denied");
@@ -42,9 +57,22 @@ export default function GarminConnectCard({
 
   const connect = async () => {
     if (!user) return;
-    setStatus("connecting");
+    setBusy(true);
+    setConsentError(null);
     try {
       const token = await user.getIdToken();
+      const consent = await fetch("/api/garmin/consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ version: GARMIN_CONSENT_VERSION }),
+      });
+      if (!consent.ok) {
+        const data = await consent.json().catch(() => ({}));
+        setConsentError(data.error ?? "Non è stato possibile registrare il consenso. Riprova.");
+        return;
+      }
+      setAsking(false);
+      setStatus("connecting");
       const res = await fetch("/api/garmin/auth", {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -55,13 +83,40 @@ export default function GarminConnectCard({
       }
       window.location.href = url;
     } catch {
+      setAsking(false);
       setStatus("error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setAi = async (accept: boolean) => {
+    if (!user) return;
+    setBusy(true);
+    setConsentError(null);
+    try {
+      const res = await fetch("/api/garmin/ai-consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+        body: JSON.stringify({ accept, version: GARMIN_AI_CONSENT_VERSION }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setConsentError(data.error ?? "Modifica non salvata. Riprova.");
+        return;
+      }
+      setAiAllowed(accept);
+      setAsking(false);
+    } catch {
+      setConsentError("Errore di rete: riprova.");
+    } finally {
+      setBusy(false);
     }
   };
 
   const disconnect = async () => {
     if (!user) return;
-    if (!window.confirm("Scollegare Garmin? Gli allenamenti non verranno più inviati all'orologio.")) return;
+    if (!window.confirm("Scollegare Garmin? Gli allenamenti non verranno più inviati all'orologio e non riceveremo più le tue attività.")) return;
     setBusy(true);
     try {
       const token = await user.getIdToken();
@@ -70,6 +125,7 @@ export default function GarminConnectCard({
         headers: { Authorization: `Bearer ${token}` },
       });
       setStatus("idle");
+      setAiAllowed(false);
     } finally {
       setBusy(false);
     }
@@ -79,7 +135,8 @@ export default function GarminConnectCard({
 
   if (status === "connected") {
     return (
-      <div className="card flex items-center gap-3 px-4 py-3" style={{ borderColor: "rgba(0,124,195,0.25)" }}>
+      <div className="card px-4 py-3 space-y-3" style={{ borderColor: "rgba(0,124,195,0.25)" }}>
+      <div className="flex items-center gap-3">
         <GarminLogo />
         <p className="flex-1 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
           Garmin collegato
@@ -92,6 +149,35 @@ export default function GarminConnectCard({
         >
           {busy ? "…" : "Scollega"}
         </button>
+      </div>
+      {/* Withdrawing stays possible even if the option is closed again. */}
+      {(GARMIN_AI_CONSENT_OPEN || aiAllowed) && (
+        <div className="flex items-center gap-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          <p className="flex-1">Analisi con Claude: {aiAllowed ? "attiva" : "non attiva"}</p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setConsentError(null);
+              if (aiAllowed) void setAi(false);
+              else setAsking(true);
+            }}
+            className="underline disabled:opacity-50"
+          >
+            {aiAllowed ? "Revoca" : "Attiva"}
+          </button>
+        </div>
+      )}
+      {consentError && !asking && <p role="alert" className="text-[12px] text-red-400">{consentError}</p>}
+      {asking && (
+        <GarminConsentDialog
+          text={GARMIN_AI_CONSENT_TEXT}
+          busy={busy}
+          error={consentError}
+          onAccept={() => void setAi(true)}
+          onCancel={() => setAsking(false)}
+        />
+      )}
       </div>
     );
   }
@@ -106,8 +192,12 @@ export default function GarminConnectCard({
       : idleText;
 
   return (
+    <>
     <button
-      onClick={connect}
+      onClick={() => {
+        setConsentError(null);
+        setAsking(true);
+      }}
       disabled={status === "connecting"}
       className="card w-full flex items-center gap-3 px-4 py-3 text-left active:opacity-70 transition-opacity disabled:opacity-50"
       style={{ borderColor: "rgba(0,124,195,0.2)" }}
@@ -125,6 +215,16 @@ export default function GarminConnectCard({
         <path d="M9 5l7 7-7 7" />
       </svg>
     </button>
+    {asking && (
+      <GarminConsentDialog
+        text={garminConsentText(self)}
+        busy={busy}
+        error={consentError}
+        onAccept={connect}
+        onCancel={() => setAsking(false)}
+      />
+    )}
+    </>
   );
 }
 
