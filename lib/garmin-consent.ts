@@ -17,11 +17,12 @@ export interface GarminConsent {
 
 export const GARMIN_AI_CONSENT_VERSION = "2026-12-18";
 /**
- * Nobody can give the AI consent until this is true. Before switching it on,
- * Garmin must have been told (connect-support@developer.garmin.com), as agreed
- * in the developer application — see GARMIN_INTEGRAZIONE.md.
+ * Whether users can give the AI consent. On since Garmin, told as agreed in
+ * the developer application, gave its OK (December 2026) — see
+ * GARMIN_INTEGRAZIONE.md. Switching it off stops new consents only: those
+ * already given stay valid until withdrawn.
  */
-export const GARMIN_AI_CONSENT_OPEN: boolean = false;
+export const GARMIN_AI_CONSENT_OPEN: boolean = true;
 
 /** The coaching-mcp server applies this same rule to get_athlete_logs. */
 export const isAiAllowed = (c: GarminConsent | null | undefined): boolean =>
