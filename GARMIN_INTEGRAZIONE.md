@@ -34,8 +34,8 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
   `lib/garmin-consent.ts`), salvato in `garminConsents/{uid}` (server-only). `/api/garmin/auth`
   risponde 403 senza consenso; l'import scarta le corse degli atleti senza consenso attivo
   (`no_consent`). "Scollega" lo revoca. NON copre l'analisi AI (vedi vincoli sopra).
-- Consenso AI separato (`GARMIN_AI_CONSENT_OPEN` in `lib/garmin-consent.ts`, ora `false`): da accendere
-  SOLO dopo aver avvisato connect-support@developer.garmin.com. Campo `garminConsents/{uid}.ai`, letto
+- Consenso AI separato (`GARMIN_AI_CONSENT_OPEN` in `lib/garmin-consent.ts`, ora `true`): acceso
+  dopo l'ok di Garmin (riferito da Matteo il 23/12/2026; conservare la loro email). Campo `garminConsents/{uid}.ai`, letto
   anche da `get_athlete_logs` in coaching-mcp: senza consenso i log Garmin non arrivano a Claude.
 - Altri sport (`lib/activity-sport.ts`): bici, nuoto, escursionismo, canottaggio, cardio in palestra.
   Forza e camminate restano fuori; la forza richiede prima l'unione con il log scritto a mano.
