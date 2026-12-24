@@ -17,17 +17,27 @@ export async function resolveCoachAthlete(
 ): Promise<AthleteRef | NextResponse> {
   const caller = await verifyRequestAuth(req);
   if (!caller) return NextResponse.json({ error: "Non autorizzato" }, { status: 401 });
-  if (typeof athleteId !== "string" || !athleteId) {
+  return resolveAthleteOfCoach(caller.uid, athleteId);
+}
+
+/** Same check for a caller already identified another way (the MCP server).
+ *  Ownership is read from Firestore, never taken from the request. */
+export async function resolveAthleteOfCoach(
+  coachUid: string,
+  athleteId: unknown
+): Promise<AthleteRef | NextResponse> {
+  // Ids end up in document paths: a slash would point somewhere else.
+  if (typeof athleteId !== "string" || !athleteId || athleteId.includes("/")) {
     return NextResponse.json({ error: "Parametri mancanti" }, { status: 400 });
   }
-  const ctx = await resolveLogContext(caller.uid, athleteId);
+  const ctx = await resolveLogContext(coachUid, athleteId);
   // The coach's own training ("Il mio allenamento"): their own Garmin, their
   // own library program. resolveLogContext has already proved they are a coach.
-  if (athleteId === caller.uid) {
+  if (athleteId === coachUid) {
     if (!ctx || ctx.callerRole !== "coach") {
       return NextResponse.json({ error: "Non autorizzato" }, { status: 403 });
     }
-    return { coachId: caller.uid, athleteId: caller.uid, athleteUid: caller.uid, self: true };
+    return { coachId: coachUid, athleteId: coachUid, athleteUid: coachUid, self: true };
   }
   if (!ctx || ctx.callerRole !== "coach" || ctx.athleteId !== athleteId) {
     return NextResponse.json({ error: "Non autorizzato" }, { status: 403 });
