@@ -12,7 +12,12 @@
  */
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { getAdminDb } from "./firebase-admin";
-import { getGarminConnection, withGarminToken } from "./garmin-tokens";
+import {
+  GarminNotConnectedError,
+  dropGarminPermission,
+  getGarminConnection,
+  withGarminToken,
+} from "./garmin-tokens";
 import {
   GarminApiError,
   createGarminSchedule,
@@ -236,6 +241,9 @@ export interface UpcomingResult {
   skipped?: "inactive" | "not_connected" | "no_permission";
   sent: { sessionId: string; date: string; status: PushResult["status"] }[];
   failed: { sessionId: string; date: string; error: string; errors?: string[] }[];
+  /** Set when Garmin stopped the run half way: the sessions after the last
+   *  failed one were not attempted. What was sent before is still in `sent`. */
+  error?: string;
 }
 
 /** Garmin failures after which every further call would fail the same way. */
@@ -287,8 +295,20 @@ export async function pushUpcomingToGarmin(
       if (err instanceof GarminApiError) {
         console.error("garmin auto-send failed for", sessionId, err.message);
         result.failed.push({ sessionId, date, error: garminErrorMessage(err) });
-        if (fatal(err)) throw err;
+        if (fatal(err)) {
+          if (err.kind === "permission") {
+            await dropGarminPermission(a.athleteUid, WORKOUT_IMPORT).catch((e) =>
+              console.error("dropGarminPermission failed:", e)
+            );
+          }
+          return { ...result, error: garminErrorMessage(err) };
+        }
         continue;
+      }
+      if (err instanceof GarminNotConnectedError) {
+        const error = "Il collegamento Garmin è scaduto: va ricollegato dalla dashboard.";
+        result.failed.push({ sessionId, date, error });
+        return { ...result, error };
       }
       throw err;
     }
