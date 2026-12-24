@@ -38,7 +38,7 @@ La documentazione ufficiale (PDF) è CONFIDENZIALE: tenerla in
   dopo l'ok di Garmin (riferito da Matteo il 23/12/2026; conservare la loro email). Campo `garminConsents/{uid}.ai`, letto
   anche da `get_athlete_logs` in coaching-mcp: senza consenso i log Garmin non arrivano a Claude.
 - Programmi salvati da Claude: coaching-mcp chiama `/api/internal/garmin/sync-program` (segreto
-  `MCP_SHARED_SECRET`, uguale su Vercel e Railway). La route verifica che l'atleta sia del coach, toglie
+  `MCP_SHARED_SECRET`, uguale su Vercel e Koyeb). La route verifica che l'atleta sia del coach, toglie
   le sedute eliminate e invia quelle dei prossimi 7 giorni.
 - Altri sport (`lib/activity-sport.ts`): bici, nuoto, escursionismo, canottaggio, cardio in palestra.
   Forza e camminate restano fuori; la forza richiede prima l'unione con il log scritto a mano.
