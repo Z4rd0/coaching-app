@@ -144,16 +144,31 @@ export default function DashboardPage() {
             Ciao, {coach?.name?.split(" ")[0] || "Coach"} 👋
           </h1>
         </div>
-        <button
-          onClick={handleSignOut}
-          className="w-9 h-9 rounded-full flex items-center justify-center transition-opacity active:opacity-60"
-          style={{ background: "var(--bg-surface-2)" }}
-          aria-label="Esci"
-        >
-          <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="var(--text-muted)" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
-            <path d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5a2 2 0 012 2v1" />
-          </svg>
-        </button>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/settings"
+            className="w-9 h-9 rounded-full flex items-center justify-center transition-opacity active:opacity-60"
+            style={{ background: "var(--bg-surface-2)" }}
+            aria-label="Impostazioni"
+          >
+            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="var(--text-muted)" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 6h10m4 0h2M4 12h2m4 0h10M4 18h8m4 0h4" />
+              <circle cx="16" cy="6" r="2" />
+              <circle cx="8" cy="12" r="2" />
+              <circle cx="14" cy="18" r="2" />
+            </svg>
+          </Link>
+          <button
+            onClick={handleSignOut}
+            className="w-9 h-9 rounded-full flex items-center justify-center transition-opacity active:opacity-60"
+            style={{ background: "var(--bg-surface-2)" }}
+            aria-label="Esci"
+          >
+            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="var(--text-muted)" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+              <path d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5a2 2 0 012 2v1" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       {/* Segmented switch */}
