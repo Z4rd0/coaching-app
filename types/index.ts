@@ -399,6 +399,9 @@ export interface Lap {
   avgHR?: number;
   maxHR?: number;
   avgCadence?: number;
+  /** Climb and descent from the altitude samples, noise filtered out. */
+  elevationGainM?: number;
+  elevationLossM?: number;
   /** The planned step this lap ran (see lib/lap-matching.ts). Consecutive
    *  laps may share one: auto-laps split a long rep. Absent when
    *  the lap matches nothing in the plan (extra lap, no plan). */

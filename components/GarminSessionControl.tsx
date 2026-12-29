@@ -167,6 +167,9 @@ export default function GarminSessionControl({
           </>
         )}
       </div>
+      {conversion?.ok && !dirty && conversion.warnings.map((w) => (
+        <p key={w} className="mt-1 text-amber-300">{w}</p>
+      ))}
       {message && (
         <div className={`mt-1.5 ${message.ok ? "text-emerald-400" : "text-red-400"}`}>
           <p>{message.text}</p>

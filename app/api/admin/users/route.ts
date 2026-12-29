@@ -3,6 +3,7 @@ import { z } from "zod";
 import { verifyAdmin } from "@/lib/admin-auth";
 import {
   AdminActionError,
+  deleteUser,
   linkAccountToAthlete,
   listAdminUsers,
   removeCoachRole,
@@ -18,6 +19,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("link-athlete"), uid: id, coachId: id, athleteId: id }),
   z.object({ action: z.literal("remove-coach"), uid: id }),
   z.object({ action: z.literal("disconnect-garmin"), uid: id }),
+  z.object({ action: z.literal("delete"), uid: id, confirm: z.string().max(320) }),
   z.object({ action: z.literal("set-disabled"), uid: id, disabled: z.boolean() }),
 ]);
 
@@ -46,7 +48,10 @@ export async function POST(req: NextRequest) {
       message = `Account collegato. Allenamenti spostati: ${r.movedLogs}.`;
     } else if (a.action === "remove-coach") await removeCoachRole(a.uid);
     else if (a.action === "disconnect-garmin") await disconnectGarmin(a.uid);
-    else await setUserDisabled(a.uid, a.disabled);
+    else if (a.action === "delete") {
+      await deleteUser(a.uid, a.confirm);
+      message = "Utente eliminato.";
+    } else await setUserDisabled(a.uid, a.disabled);
     console.log("admin action:", a.action, "by", admin.uid, "on", a.uid);
     return NextResponse.json({ success: true, message });
   } catch (err) {

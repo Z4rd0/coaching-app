@@ -57,8 +57,8 @@ export default function AdminPage() {
 
   useEffect(() => { if (user) void load(); }, [user, load]);
 
-  const run = async (question: string, body: Record<string, unknown>) => {
-    if (!window.confirm(question)) return;
+  const run = async (question: string | null, body: Record<string, unknown>) => {
+    if (question && !window.confirm(question)) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -129,7 +129,7 @@ function UserCard({
   u: AdminUser;
   profiles: AdminAthleteProfile[];
   busy: boolean;
-  run: (question: string, body: Record<string, unknown>) => Promise<void>;
+  run: (question: string | null, body: Record<string, unknown>) => Promise<void>;
 }) {
   const [target, setTarget] = useState("");
   const who = u.email || u.name;
@@ -147,6 +147,16 @@ function UserCard({
           : ""),
       { action: "link-athlete", uid: u.uid, coachId: p.coachId, athleteId: p.athleteId }
     );
+  };
+
+  const remove = () => {
+    const typed = window.prompt(
+      `Eliminare per sempre ${who}?\n\n` +
+        (u.athlete ? "Spariscono anche il profilo atleta, i programmi assegnati e tutti gli allenamenti. " : "") +
+        "Non si può annullare: per togliere solo l'accesso usa «Blocca accesso».\n\n" +
+        `Per confermare scrivi ${u.email || u.uid}`
+    );
+    if (typed !== null) void run(null, { action: "delete", uid: u.uid, confirm: typed });
   };
 
   return (
@@ -212,6 +222,12 @@ function UserCard({
               { action: "set-disabled", uid: u.uid, disabled: !u.disabled }
             )}>
             {u.disabled ? "Riattiva accesso" : "Blocca accesso"}
+          </button>
+        )}
+        {!u.isAdmin && (!u.coach || emptyCoach) && (
+          <button type="button" disabled={busy} onClick={remove}
+            className="px-3 py-2 rounded-xl border border-red-400/50 text-red-400 text-xs font-semibold disabled:opacity-50">
+            Elimina
           </button>
         )}
       </div>

@@ -420,6 +420,39 @@ describe("lapsFromDetails", () => {
     expect(lapsFromDetails([], lapStarts)).toEqual([]);
   });
 
+  describe("climb and descent", () => {
+    // 60 m up over 300 s, 60 m down over 360 s, with ±1 m of sensor noise and a spike.
+    const noise = (i: number) => Math.sin(i * 1.7) * 0.6 + Math.cos(i * 0.9) * 0.4 + (i === 100 ? 12 : 0);
+    const hill = (i: number) => (i <= 300 ? i / 5 : 60 - (i - 300) / 6);
+    const withElev = (f: (i: number) => number) => samples.map((s, i) => ({ ...s, elevationInMeters: 100 + f(i) }));
+    const near = (v: number | undefined, want: number) => expect(Math.abs((v ?? NaN) - want)).toBeLessThanOrEqual(3);
+
+    it("splits a hill among the laps it crosses", () => {
+      const laps = lapsFromDetails(withElev((i) => hill(i) + noise(i)), lapStarts);
+      near(laps[0].elevationGainM, 48);
+      expect(laps[0].elevationLossM).toBe(0);
+      near(laps[1].elevationGainM, 12); // the top is inside this lap
+      near(laps[1].elevationLossM, 5);
+      near(laps[2].elevationLossM, 40);
+      expect(laps[2].elevationGainM).toBe(0);
+      near(laps.reduce((t, l) => t + l.elevationGainM!, 0), 60);
+      near(laps.reduce((t, l) => t + l.elevationLossM!, 0), 60);
+    });
+
+    it("sees no hills in noise, and says nothing without altitude", () => {
+      for (const l of lapsFromDetails(withElev((i) => noise(i)), lapStarts)) {
+        expect([l.elevationGainM, l.elevationLossM]).toEqual([0, 0]);
+      }
+      expect(lapsFromDetails(samples, lapStarts)[0]).not.toHaveProperty("elevationGainM");
+    });
+
+    it("keeps short real hills: 3 × 8 m", () => {
+      const reps = withElev((i) => (i < 360 ? 4 - 4 * Math.cos((i / 120) * 2 * Math.PI) : 0));
+      const laps = lapsFromDetails(reps, lapStarts);
+      near(laps.reduce((t, l) => t + l.elevationGainM!, 0), 24);
+    });
+  });
+
   it("falls back to clock time when samples have no timer", () => {
     const noTimer = samples.map((s) => {
       const copy = { ...s };

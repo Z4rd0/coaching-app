@@ -69,6 +69,33 @@ describe("parsePace", () => {
   });
 });
 
+describe("ways people write targets", () => {
+  it.each([
+    ["5'30\"/km - 5'40\"/km", 340, 330],
+    ["5:30/5:40 al km", 340, 330],
+    ["5,30 a 5,40", 340, 330],
+    ["circa 5:30 min/km", 335, 325],
+    ["5'/km", 305, 295],
+  ])("pace %s", (raw, slowSec, fastSec) => expect(parsePace(raw)).toEqual({ slowSec, fastSec }));
+
+  it.each([
+    ["≤155", { low: 60, high: 155 }],
+    ["<145 bpm", { low: 60, high: 145 }],
+    ["max 155", { low: 60, high: 155 }],
+    ["fino a 155", { low: 60, high: 155 }],
+    ["≥ 150", { low: 150, high: 220 }],
+    ["FC 125-132 bpm", { low: 125, high: 132 }],
+    ["150/160", { low: 150, high: 160 }],
+    ["Z2 (135-147 bpm)", { low: 135, high: 147 }],
+    ["Z2 (facile)", { zone: 2 }],
+  ])("heart rate %s", (raw, want) => expect(parseHeartRate(raw)).toEqual(want));
+
+  it.each(["Z1-Z2", "75-80%", "150-160-170", "≤15", ""])("doesn't guess heart rate %s", (raw) =>
+    expect(parseHeartRate(raw)).toBeNull());
+  it.each(["≤5:30/km", "5:30/mi", "5:30-5:40-5:50", ""])("doesn't guess pace %s", (raw) =>
+    expect(parsePace(raw)).toBeNull());
+});
+
 describe("parseHeartRate", () => {
   it("reads zones, ranges and single values", () => {
     expect(parseHeartRate("Z4")).toEqual({ zone: 4 });
@@ -285,6 +312,41 @@ describe("sessionToGarminWorkout", () => {
     expect(sessionToGarminWorkout(s, { programSport: "Generico" }).ok).toBe(true);
   });
 
+  describe("wording Garmin has no field for", () => {
+    const one = (work: Record<string, unknown>) => {
+      const r = convert(session([endurance({ steps: [{ reps: 1, work }] })]));
+      return { step: r.workout.segments[0].steps[0], warnings: r.warnings };
+    };
+
+    it("sends a limit such as ≤155 as a range, with no warning", () => {
+      const { step, warnings } = one({ distanceM: 18000, targetHR: "≤155" });
+      expect(step).toMatchObject({ targetType: "HEART_RATE", targetValueLow: 60, targetValueHigh: 155 });
+      expect(warnings).toEqual([]);
+    });
+
+    it("sends what it can't read as text, never as a guessed target", () => {
+      for (const work of [{ targetHR: "Z1-Z2" }, { targetPace: "veloce" }, { targetPace: "1:45/100m" }, { targetPace: "sotto 5:00" }]) {
+        const { step, warnings } = one({ distanceM: 1000, ...work });
+        expect(step).toMatchObject({ targetType: "OPEN", durationType: "DISTANCE" });
+        expect((step as { description: string }).description).toContain(Object.values(work)[0]);
+        expect(warnings).toHaveLength(1);
+      }
+    });
+
+    it("keeps the readable target when only the other one isn't", () => {
+      const { step } = one({ distanceM: 1000, targetPace: "facile", targetHR: "Z2" });
+      expect(step).toMatchObject({ targetType: "HEART_RATE", targetValue: 2, description: expect.stringContaining("Passo facile") });
+    });
+
+    it("sends a run described only in words, ended by the lap button", () => {
+      const r = convert({ ...session([]), segments: undefined, type: "cardio", title: "Easy Run", notes: "40' Z2 + 4x15'' strides", durationMin: undefined as never });
+      expect(r.workout.segments[0].steps).toEqual([
+        expect.objectContaining({ durationType: "OPEN", targetType: "OPEN", description: "Easy Run — 40' Z2 + 4x15'' strides" }),
+      ]);
+      expect(r.warnings[0]).toMatch(/tasto Lap/);
+    });
+  });
+
   describe("errors", () => {
     function errors(s: Session, opts = RUN) {
       const r = sessionToGarminWorkout(s, opts);
@@ -300,16 +362,12 @@ describe("sessionToGarminWorkout", () => {
           { id: "c", kind: "conditioning", structure: "amrap", movements: [] },
         ])
       );
-      expect(errs).toHaveLength(3);
+      expect(errs).toHaveLength(2);
       expect(errs[0]).toMatch(/forza/);
-      expect(errs[1]).toMatch(/passo "veloce"/);
-      expect(errs[2]).toMatch(/circuito/);
+      expect(errs[1]).toMatch(/circuito/);
     });
 
-    it("refuses non-running paces and sessions that aren't running", () => {
-      expect(
-        errors(session([endurance({ steps: [{ reps: 1, work: { distanceM: 100, targetPace: "1:45/100m" } }] })]))[0]
-      ).toMatch(/passo/);
+    it("refuses sessions that aren't running", () => {
       expect(
         errors(session([endurance({ steps: [{ reps: 1, work: { durationSec: 600 } }] })]), {
           programSport: "Ciclismo",
@@ -317,7 +375,7 @@ describe("sessionToGarminWorkout", () => {
       ).toMatch(/Non risulta una seduta di corsa/);
     });
 
-    it("refuses empty sessions and stepless endurance among others", () => {
+    it("refuses empty sessions and blocks that say nothing", () => {
       expect(errors(session([{ id: "n", kind: "note", notes: "x" }]))[0]).toMatch(/non contiene/);
       expect(
         errors(
@@ -326,7 +384,7 @@ describe("sessionToGarminWorkout", () => {
             endurance({ id: "b", steps: [{ reps: 1, work: { distanceM: 1000 } }] }),
           ])
         )[0]
-      ).toMatch(/nessuna ripetuta/);
+      ).toMatch(/blocco è vuoto/);
     });
 
     it("refuses invalid reps", () => {
