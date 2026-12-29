@@ -67,6 +67,17 @@ async function withdrawGarminConsent(uid: string): Promise<void> {
   });
 }
 
+/** That Garmin account already feeds another app user. */
+export class GarminAccountInUseError extends Error {
+  constructor() {
+    super("Garmin account already linked to another user");
+    this.name = "GarminAccountInUseError";
+  }
+}
+
+/** One Garmin account feeds one app user. A working link of another account is
+ *  never taken over silently: its owner would stop receiving workouts without
+ *  knowing why. They disconnect there first (or an admin does it). */
 export async function saveGarminConnection(
   uid: string,
   conn: StoredGarminConnection
@@ -76,9 +87,12 @@ export async function saveGarminConnection(
   const previousUid = index.exists ? (index.data()?.uid as string | undefined) : undefined;
 
   const batch = db.batch();
-  // The same Garmin account can only feed one app user: if it was linked to a
-  // different account before, that link is dropped.
-  if (previousUid && previousUid !== uid) batch.delete(tokenDocRef(previousUid));
+  if (previousUid && previousUid !== uid) {
+    const previous = await getGarminConnection(previousUid);
+    if (previous && Date.now() < previous.refreshExpiresAt) throw new GarminAccountInUseError();
+    // Expired leftover: nothing to protect.
+    batch.delete(tokenDocRef(previousUid));
+  }
   batch.set(tokenDocRef(uid), conn);
   batch.set(userIndexRef(conn.garminUserId), { uid });
   await batch.commit();

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, Suspense } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -24,7 +24,6 @@ export default function InviteAcceptPage() {
 }
 
 function InviteAcceptContent() {
-  const router = useRouter();
   const params = useSearchParams();
   const token = params.get("token");
   const coachId = params.get("coach");
@@ -89,7 +88,8 @@ function InviteAcceptContent() {
 
       document.cookie = "coach-auth=1; path=/; max-age=2592000";
       setStep("done");
-      setTimeout(() => router.replace("/athlete/dashboard"), 2000);
+      // Full reload so AuthContext resolves the new role (see /join).
+      setTimeout(() => { window.location.href = "/athlete/dashboard"; }, 1500);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Errore";
       if (msg.includes("email-already-in-use")) {

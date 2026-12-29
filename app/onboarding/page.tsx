@@ -10,6 +10,9 @@ const SPECIALIZATIONS = ["Forza", "Endurance", "Crossfit / Funzionale", "Multisp
 export default function OnboardingPage() {
   const { user, role, loading, completeCoachOnboarding, signOut } = useAuth();
   const router = useRouter();
+  // Asked, never assumed: an athlete signing in with the wrong account lands
+  // here too, and must not come out of it as a coach.
+  const [kind, setKind] = useState<"coach" | "athlete" | null>(null);
   const [name, setName] = useState("");
   const [specialization, setSpecialization] = useState("");
   const [error, setError] = useState("");
@@ -81,13 +84,48 @@ export default function OnboardingPage() {
             </svg>
           </div>
           <h1 className="text-[24px] font-extrabold" style={{ color: "var(--text-primary)" }}>
-            Crea il tuo profilo coach
+            {kind === "coach" ? "Crea il tuo profilo coach" : "Account non ancora attivo"}
           </h1>
           <p className="text-[13px] mt-1" style={{ color: "var(--text-muted)" }}>
-            Ancora un passaggio e sei pronto a gestire i tuoi atleti
+            {kind === "coach"
+              ? "Ancora un passaggio e sei pronto a gestire i tuoi atleti"
+              : `Hai effettuato l'accesso con ${user.email ?? "un account"}, che non è collegato a nessun profilo.`}
           </p>
         </div>
 
+        <div className="grid grid-cols-2 gap-2 mb-5">
+          {([["athlete", "Sono un atleta"], ["coach", "Sono un coach"]] as const).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={kind === k}
+              onClick={() => { setKind(k); setError(""); }}
+              className="py-3.5 rounded-xl text-[13px] font-semibold transition-all"
+              style={
+                kind === k
+                  ? { background: "var(--green-subtle)", border: "1px solid var(--green-border)", color: "var(--green-primary)" }
+                  : { background: "var(--bg-surface-2)", border: "1px solid var(--border-default)", color: "var(--text-muted)" }
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {kind === "athlete" && (
+          <div className="card px-4 py-4 space-y-2 text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+            <p>
+              <strong>Ti sei già registrato con l&apos;invito del coach?</strong> Esci e accedi con la stessa
+              email o lo stesso metodo (Google o password) usati quella volta.
+            </p>
+            <p>
+              <strong>È la prima volta?</strong> Apri il link d&apos;invito che ti ha mandato il coach e
+              registrati da lì.
+            </p>
+          </div>
+        )}
+
+        {kind === "coach" && (
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label className="block text-[13px] font-medium mb-1.5" style={{ color: "var(--text-secondary)" }}>
@@ -139,6 +177,7 @@ export default function OnboardingPage() {
             {submitting ? "..." : "Inizia"}
           </button>
         </form>
+        )}
 
         <button
           type="button"
@@ -146,7 +185,7 @@ export default function OnboardingPage() {
           className="w-full mt-4 text-[12px]"
           style={{ color: "var(--text-faint)" }}
         >
-          Esci
+          Esci e usa un altro account
         </button>
       </div>
     </div>

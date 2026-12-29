@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/contexts/AuthContext";
 import { updateCoachSettings } from "@/lib/firestore";
@@ -29,6 +30,16 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [isAdmin, setIsAdmin] = useState(false);
+
+  // Only decides whether to show the link: /api/admin/* checks on its own.
+  useEffect(() => {
+    if (!user) return;
+    user.getIdToken()
+      .then((token) => fetch("/api/admin/me", { headers: { Authorization: `Bearer ${token}` } }))
+      .then((res) => setIsAdmin(res.ok))
+      .catch(() => {});
+  }, [user]);
 
   useEffect(() => {
     if (!coach) return;
@@ -95,6 +106,15 @@ export default function SettingsPage() {
         </button>
         <h1 className="text-xl font-bold text-white">Impostazioni</h1>
       </div>
+
+      {isAdmin && (
+        <Link
+          href="/admin"
+          className="flex items-center justify-between bg-slate-800 rounded-2xl p-4 border border-slate-700 mb-6 text-sm font-semibold text-white"
+        >
+          Gestione utenti <span className="text-slate-500">→</span>
+        </Link>
+      )}
 
       <h2 className="text-sm font-semibold text-white mb-1">Avvisi sugli atleti</h2>
       <p className="text-xs text-slate-400 mb-4">

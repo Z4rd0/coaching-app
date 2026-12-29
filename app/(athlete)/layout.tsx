@@ -16,6 +16,10 @@ export default function AthleteLayout({ children }: { children: React.ReactNode 
       router.replace("/auth");
     } else if (role === "coach") {
       router.replace("/dashboard");
+    } else if (role === null) {
+      // Signed in but not linked to any athlete profile: the pages here would
+      // load forever. /onboarding explains what to do.
+      router.replace("/onboarding");
     }
   }, [user, role, loading, router]);
 
@@ -27,7 +31,7 @@ export default function AthleteLayout({ children }: { children: React.ReactNode 
     );
   }
 
-  if (!user || role === "coach") return null;
+  if (!user || role !== "athlete") return null;
 
   return (
     <div className="min-h-screen bg-surface-base">

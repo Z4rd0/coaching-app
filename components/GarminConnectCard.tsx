@@ -11,7 +11,7 @@ import {
   garminConsentText,
 } from "@/lib/garmin-consent";
 
-type Status = "loading" | "idle" | "connecting" | "connected" | "expired" | "error" | "denied";
+type Status = "loading" | "idle" | "connecting" | "connected" | "expired" | "error" | "denied" | "in_use";
 
 /**
  * Connect / disconnect the athlete's Garmin account.
@@ -48,6 +48,7 @@ export default function GarminConnectCard({
         if (data.connected) setStatus(data.expired ? "expired" : "connected");
         else if (param === "error") setStatus("error");
         else if (param === "denied") setStatus("denied");
+        else if (param === "in_use") setStatus("in_use");
         else setStatus("idle");
       } catch {
         setStatus("idle");
@@ -187,6 +188,8 @@ export default function GarminConnectCard({
       ? "Collegamento non riuscito. Riprova."
       : status === "denied"
       ? "Autorizzazione annullata."
+      : status === "in_use"
+      ? "Questo Garmin è già collegato a un altro account dell'app. Accedi con quell'account, oppure scollegalo da lì e riprova."
       : status === "expired"
       ? "Collegamento scaduto: ricollega Garmin."
       : idleText;

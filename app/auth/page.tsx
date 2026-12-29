@@ -10,7 +10,7 @@ export default function AuthPage() {
   const { signIn, signUp, signInWithGoogle } = useAuth();
   const router = useRouter();
   const [mode, setMode] = useState<Mode>("login");
-  const [regRole, setRegRole] = useState<"coach" | "athlete">("coach");
+  const [regRole, setRegRole] = useState<"coach" | "athlete" | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -166,7 +166,7 @@ export default function AuthPage() {
               Hai già un account? Usa la tab &quot;Accedi&quot; qui sopra.
             </p>
           </div>
-        ) : (
+        ) : mode === "signup" && !regRole ? null : (
           <form onSubmit={handleSubmit} className="space-y-3">
             {mode === "signup" && (
               <div>
@@ -192,7 +192,7 @@ export default function AuthPage() {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="coach@email.com"
+                placeholder="nome@email.com"
                 required
                 autoComplete="email"
                 className="input-base"
@@ -255,7 +255,7 @@ export default function AuthPage() {
         )}
 
         {/* Google sign-in */}
-        {!(mode === "signup" && regRole === "athlete") && (
+        {(mode === "login" || regRole === "coach") && (
           <>
             <div className="flex items-center gap-3 my-5">
               <div className="h-px flex-1" style={{ background: "var(--border-default)" }} />

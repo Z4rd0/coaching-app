@@ -1,16 +1,21 @@
 "use client";
 
 import { useEffect, useState, Suspense } from "react";
-import { useRouter, useParams } from "next/navigation";
+import { useParams } from "next/navigation";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
   GoogleAuthProvider,
 } from "firebase/auth";
-import { doc, updateDoc, setDoc } from "firebase/firestore";
-import { getFirebaseAuth, getFirebaseDb } from "@/lib/firebase";
+import { getFirebaseAuth } from "@/lib/firebase";
 import LoadingSpinner from "@/components/LoadingSpinner";
+
+const JOIN_ERRORS: Record<string, string> = {
+  IS_COACH: "Questo account è registrato come coach. Usa un altro account, oppure chiedi al tuo coach di sistemarlo.",
+  OTHER_COACH: "Questo account è già collegato a un altro profilo atleta.",
+  ALREADY_LINKED: "Questo invito è già collegato a un altro account: accedi con l'email o il metodo (Google o password) usati la prima volta.",
+};
 
 type Step = "loading" | "form" | "joining" | "done" | "error";
 
@@ -27,7 +32,6 @@ export default function JoinPage() {
 }
 
 function JoinContent() {
-  const router = useRouter();
   const { coachId, athleteId } = useParams<{ coachId: string; athleteId: string }>();
 
   const [step, setStep] = useState<Step>("loading");
@@ -61,29 +65,26 @@ function JoinContent() {
       .catch(() => setStep("error"));
   }, [coachId, athleteId]);
 
-  /** Shared tail of the join flow: link the auth user to the athlete profile */
-  const completeJoin = async (uid: string, displayName: string, joinEmail: string) => {
-    const db = getFirebaseDb();
-
-    // 1. Self-activate the athlete profile (skip if already active)
-    if (!alreadyActive) {
-      await updateDoc(doc(db, "coaches", coachId, "athletes", athleteId), {
-        athleteUid: uid,
-        status: "active",
-      });
-    }
-
-    // 2. Create/update athleteAccess lookup document
-    await setDoc(doc(db, "athleteAccess", uid), {
-      coachId,
-      athleteId,
-      name: displayName,
-      email: joinEmail,
+  /** Shared tail of the join flow: the server links the signed-in user to the
+   *  athlete profile. */
+  const completeJoin = async (displayName: string) => {
+    const idToken = await getFirebaseAuth().currentUser?.getIdToken();
+    const res = await fetch("/api/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ coachId, athleteId, name: displayName }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(JOIN_ERRORS[data.error] ?? "Collegamento non riuscito. Riprova.");
+    }
 
     document.cookie = "coach-auth=1; path=/; max-age=2592000";
     setStep("done");
-    setTimeout(() => router.replace("/athlete/dashboard"), 2000);
+    // Full page load, not router.replace: AuthContext resolved the role before
+    // the profile was linked and only a reload makes it look again. Without it
+    // the athlete stays without a role and ends up on the coach onboarding.
+    setTimeout(() => { window.location.href = "/athlete/dashboard"; }, 1500);
   };
 
   const handleJoinError = (err: unknown) => {
@@ -92,8 +93,6 @@ function JoinContent() {
       setError("Email già registrata — usa 'Ho già un account'.");
     } else if (msg.includes("wrong-password") || msg.includes("invalid-credential")) {
       setError("Password errata");
-    } else if (msg.includes("permission-denied")) {
-      setError("Link non valido o già utilizzato");
     } else if (msg.includes("popup-closed-by-user") || msg.includes("cancelled-popup-request")) {
       // User dismissed the Google popup — no error to show
     } else {
@@ -109,20 +108,17 @@ function JoinContent() {
     setStep("joining");
 
     try {
-      let uid: string;
       let displayName = name;
 
       if (mode === "register") {
         if (!name.trim()) { setError("Inserisci il tuo nome"); setStep("form"); return; }
-        const cred = await createUserWithEmailAndPassword(getFirebaseAuth(), email, password);
-        uid = cred.user.uid;
+        await createUserWithEmailAndPassword(getFirebaseAuth(), email, password);
       } else {
         const cred = await signInWithEmailAndPassword(getFirebaseAuth(), email, password);
-        uid = cred.user.uid;
-        displayName = cred.user.displayName ?? email;
+        displayName = cred.user.displayName ?? "";
       }
 
-      await completeJoin(uid, displayName, email);
+      await completeJoin(displayName);
     } catch (err: unknown) {
       handleJoinError(err);
     }
@@ -134,8 +130,8 @@ function JoinContent() {
     setStep("joining");
     try {
       const cred = await signInWithPopup(getFirebaseAuth(), new GoogleAuthProvider());
-      const displayName = cred.user.displayName ?? name ?? cred.user.email ?? "Atleta";
-      await completeJoin(cred.user.uid, displayName, cred.user.email ?? email);
+      const displayName = cred.user.displayName ?? name;
+      await completeJoin(displayName);
     } catch (err: unknown) {
       handleJoinError(err);
     }
@@ -200,7 +196,7 @@ function JoinContent() {
 
         {alreadyActive ? (
           <div className="bg-primary/10 border border-primary/30 rounded-xl px-4 py-3 mb-6 text-sm text-slate-300">
-            Hai già un account attivo. Accedi con le tue credenziali per entrare nell&apos;app.
+            Questo invito è già stato attivato. Accedi con la stessa email o lo stesso metodo (Google o password) usati la prima volta.
           </div>
         ) : (
           <div className="flex bg-slate-800 rounded-xl p-1 mb-6">
