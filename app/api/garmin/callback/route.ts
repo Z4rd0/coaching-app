@@ -5,7 +5,7 @@ import {
   fetchGarminUserId,
   verifyGarminState,
 } from "@/lib/garmin";
-import { saveGarminConnection } from "@/lib/garmin-tokens";
+import { GarminAccountInUseError, saveGarminConnection } from "@/lib/garmin-tokens";
 import { getAdminDb } from "@/lib/firebase-admin";
 
 export async function GET(req: NextRequest) {
@@ -46,6 +46,7 @@ export async function GET(req: NextRequest) {
     });
     return back("connected");
   } catch (err) {
+    if (err instanceof GarminAccountInUseError) return back("in_use");
     console.error("garmin callback error:", err);
     return back("error");
   }
