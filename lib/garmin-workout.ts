@@ -10,6 +10,11 @@
  * and nothing is sent. A partial workout on the athlete's watch is worse than
  * none.
  *
+ * Wording is not a reason to refuse: a pace or heart rate we can't read, or a
+ * run described only in words, goes to the watch as written, in the step's
+ * text, with no numeric target. `warnings` says where that happened. We never
+ * guess a number.
+ *
  * Mapping (see GARMIN_INTEGRAZIONE.md):
  *  - each EnduranceSegment → its CardioInterval[] in order
  *  - reps > 1 → WorkoutRepeatStep (REPEAT_UNTIL_STEPS_CMPLT) with [work, recovery]
@@ -81,7 +86,13 @@ export interface GarminWorkout {
 }
 
 export type ConversionResult =
-  | { ok: true; workout: GarminWorkout; stepCount: number }
+  | {
+      ok: true;
+      workout: GarminWorkout;
+      stepCount: number;
+      /** Parts sent as text because they couldn't be read as a target. */
+      warnings: string[];
+    }
   | { ok: false; errors: string[] };
 
 // ─── Limits ───────────────────────────────────────────────────────────────────
@@ -106,29 +117,36 @@ export interface PaceRange {
   fastSec: number;
 }
 
-/** "4:00", "4'00\"", "4.00" → seconds. */
+/** "4:00", "4'00\"", "4.00", "4,00", "4'" → seconds. */
 function parseMinSec(s: string): number | null {
-  const m = s.trim().match(/^(\d{1,2})\s*[:'’.]\s*(\d{2})\s*(?:"|”|'')?$/);
+  const m = s.trim().match(/^(\d{1,2})\s*(?:[:'’′.,]\s*(\d{2})\s*(?:"|”|″|''|’’)?|['’′])$/);
   if (!m) return null;
-  const sec = Number(m[2]);
+  const sec = Number(m[2] ?? 0);
   if (sec >= 60) return null;
   const total = Number(m[1]) * 60 + sec;
   return total > 0 ? total : null;
 }
 
+/** Between two values: "-" and its look-alikes, "÷", "a", or "/". */
+const RANGE_SEPARATOR = /\s*[-‐‑–—−÷/]\s*|\s+(?:a|to)\s+/;
+/** Words that only say "about", dropped before reading a value. */
+const ABOUT = /^(?:circa|ca\.?|~|≈|@)\s*/;
+
 /**
- * Running pace per km: "4:00/km", "4:00 min/km", "4:00-4:10/km", "4:00".
+ * Running pace per km: "4:00/km", "4:00 min/km", "4:00-4:10/km", "4:00",
+ * "4'00\"/km - 4'10\"/km", "circa 4:00 al km".
  * Returns null for anything else — including other units ("/100m", "/mi"),
- * which are not running paces we can convert.
+ * which are not running paces we can convert, and one-sided limits ("sotto
+ * 5:00"), which people use for both faster and slower.
  */
 export function parsePace(raw: string): PaceRange | null {
-  let s = raw.trim().toLowerCase();
-  const unit = s.match(/(?:min)?\s*\/\s*(.+)$/);
-  if (unit) {
-    if (unit[1].trim() !== "km") return null;
-    s = s.slice(0, unit.index).trim();
-  }
-  const parts = s.split(/\s*[-–—]\s*/);
+  const s = raw
+    .trim()
+    .toLowerCase()
+    .replace(ABOUT, "")
+    .replace(/\s*(?:min\s*)?(?:\/|\bal\s|\ba\s)\s*km\b\.?/g, "")
+    .trim();
+  const parts = s.split(RANGE_SEPARATOR);
   if (parts.length > 2) return null;
   const secs = parts.map(parseMinSec);
   if (secs.some((v) => v == null)) return null;
@@ -144,25 +162,48 @@ export const paceToSpeed = (secPerKm: number) => 1000 / secPerKm;
 
 export type HeartRateTarget = { zone: number } | { low: number; high: number };
 
-/** "Z4", "zona 4", "165-170", "165 bpm". Zones 1–5 are the athlete's own. */
+/** The open end of "≤155" and "≥150": far enough never to beep. */
+const HR_FLOOR = 60;
+const HR_CEILING = 220;
+
+/**
+ * "Z4", "zona 4", "165-170", "165 bpm", "FC 125-132", "≤155", "max 155",
+ * "≥150", "Z2 (135-147 bpm)" (the bpm win). Zones 1–5 are the athlete's own.
+ * Null for what Garmin can't express: two zones, percentages, words.
+ */
 export function parseHeartRate(raw: string): HeartRateTarget | null {
-  const s = raw.trim().toLowerCase();
+  const s = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:fc|hr)\b\.?:?\s*/, "")
+    .replace(ABOUT, "")
+    .replace(/\s*(?:bpm|battiti)\b\.?/g, "")
+    .trim();
+
+  const both = s.match(/^([^()]+)\(([^()]+)\)$/);
+  if (both) {
+    const outer = parseHeartRate(both[1]);
+    const inner = parseHeartRate(both[2]);
+    return inner && !("zone" in inner) ? inner : outer;
+  }
   const zone = s.match(/^z(?:ona|one)?\s*([1-5])$/);
   if (zone) return { zone: Number(zone[1]) };
-  const range = s.match(/^(\d{2,3})\s*[-–—]\s*(\d{2,3})\s*(?:bpm)?$/);
-  if (range) {
-    const [a, b] = [Number(range[1]), Number(range[2])];
-    if (!validBpm(a) || !validBpm(b)) return null;
-    return { low: Math.min(a, b), high: Math.max(a, b) };
-  }
-  const single = s.match(/^(\d{2,3})\s*(?:bpm)?$/);
-  if (single) {
-    const v = Number(single[1]);
-    if (!validBpm(v)) return null;
-    return { low: v - HR_TOLERANCE_BPM, high: v + HR_TOLERANCE_BPM };
-  }
+
+  const max = s.match(/^(?:≤|<=?|max\.?|massimo|sotto(?:\s+i)?|entro(?:\s+i)?|fino\s+a)\s*(\d{2,3})$/) ?? s.match(/^(\d{2,3})\s*max\.?$/);
+  if (max) return hrRange(HR_FLOOR, Number(max[1]));
+  const min = s.match(/^(?:≥|>=?|min\.?|minimo|sopra(?:\s+i)?|oltre(?:\s+i)?|almeno)\s*(\d{2,3})$/) ?? s.match(/^(\d{2,3})\s*min\.?$/);
+  if (min) return hrRange(Number(min[1]), HR_CEILING);
+
+  const parts = s.split(RANGE_SEPARATOR);
+  if (!parts.every((p) => /^\d{2,3}$/.test(p))) return null;
+  const [a, b] = parts.map(Number);
+  if (parts.length === 2) return hrRange(Math.min(a, b), Math.max(a, b));
+  if (parts.length === 1 && validBpm(a)) return { low: a - HR_TOLERANCE_BPM, high: a + HR_TOLERANCE_BPM };
   return null;
 }
+
+const hrRange = (low: number, high: number): HeartRateTarget | null =>
+  validBpm(low) && validBpm(high) && low <= high ? { low, high } : null;
 
 const validBpm = (v: number) => v >= 40 && v <= 230;
 
@@ -192,6 +233,7 @@ function fmtDuration(sec: number): string {
 
 interface Ctx {
   errors: string[];
+  warnings: string[];
   order: number;
   paces: number; // how many pace targets were seen (for running detection)
 }
@@ -217,15 +259,22 @@ function buildTarget(
 ): { target: StepTarget; note?: string } {
   let pace: PaceRange | null = null;
   let hr: HeartRateTarget | null = null;
+  const unread: string[] = [];
 
   if (step.targetPace?.trim()) {
     pace = parsePace(step.targetPace);
-    if (!pace) ctx.errors.push(`${where}: passo "${step.targetPace}" non riconosciuto (usa es. 4:30/km)`);
-    else ctx.paces++;
+    if (pace) ctx.paces++;
+    else {
+      unread.push(`Passo ${step.targetPace.trim()}`);
+      ctx.warnings.push(`${where}: passo "${step.targetPace}" inviato come testo, senza avvisi sull'orologio (per averli scrivi es. 4:30/km)`);
+    }
   }
   if (step.targetHR?.trim()) {
     hr = parseHeartRate(step.targetHR);
-    if (!hr) ctx.errors.push(`${where}: frequenza cardiaca "${step.targetHR}" non riconosciuta (usa es. Z3 o 150-160)`);
+    if (!hr) {
+      unread.push(`FC ${step.targetHR.trim()}`);
+      ctx.warnings.push(`${where}: frequenza cardiaca "${step.targetHR}" inviata come testo, senza avvisi sull'orologio (per averli scrivi es. Z3, 150-160 o ≤155)`);
+    }
   }
 
   if (pace) {
@@ -238,7 +287,7 @@ function buildTarget(
         targetValueHigh: round3(paceToSpeed(pace.fastSec)),
       },
       // Running has no secondary target: an HR cue alongside a pace goes in text.
-      note: hr ? `FC ${step.targetHR!.trim()}` : undefined,
+      note: joinText(hr ? `FC ${step.targetHR!.trim()}` : undefined, ...unread),
     };
   }
   if (hr) {
@@ -247,9 +296,10 @@ function buildTarget(
         "zone" in hr
           ? { targetType: "HEART_RATE", targetValue: hr.zone, targetValueLow: null, targetValueHigh: null }
           : { targetType: "HEART_RATE", targetValue: null, targetValueLow: hr.low, targetValueHigh: hr.high },
+      note: joinText(...unread),
     };
   }
-  return { target: OPEN_TARGET };
+  return { target: OPEN_TARGET, note: joinText(...unread) };
 }
 
 function buildStep(
@@ -353,7 +403,7 @@ export function sessionToGarminWorkout(
   session: Session,
   opts: ConversionOptions = {}
 ): ConversionResult {
-  const ctx: Ctx = { errors: [], order: 0, paces: 0 };
+  const ctx: Ctx = { errors: [], warnings: [], order: 0, paces: 0 };
   const segments = normalizeSession(session);
   const steps: GarminStep[] = [];
   const notes: string[] = [];
@@ -406,7 +456,15 @@ export function sessionToGarminWorkout(
               )
             );
           } else {
-            ctx.errors.push(`${where}: nessuna ripetuta o tratto strutturato`);
+            // Described only in words: they go on the watch as they are, and
+            // the step ends with the lap button.
+            const text = lead || joinText(seg.title, seg.notes);
+            if (!text) {
+              ctx.errors.push(`${where}: il blocco è vuoto, scrivi cosa fare o aggiungi una durata`);
+              return;
+            }
+            steps.push(buildStep({}, workIntensity(seg.purpose, false), text, where, ctx));
+            ctx.warnings.push(`${where}: inviato come testo, il passo termina con il tasto Lap (per una guida completa aggiungi durata o distanza)`);
           }
           return;
         }
@@ -442,6 +500,7 @@ export function sessionToGarminWorkout(
   return {
     ok: true,
     stepCount: ctx.order,
+    warnings: ctx.warnings,
     workout: {
       workoutName: name,
       description: description ? truncate(description, WORKOUT_DESCRIPTION_MAX) : null,

@@ -552,7 +552,12 @@ export default function RunningEditor({
 
       {garmin &&
         (garmin.ok ? (
-          <p className="text-[11px] text-emerald-400">✓ Pronta per Garmin · {garmin.stepCount} step</p>
+          <div className="text-[11px] space-y-0.5">
+            <p className="text-emerald-400">✓ Pronta per Garmin · {garmin.stepCount} step</p>
+            {garmin.warnings.map((w) => (
+              <p key={w} className="text-amber-300">{w}</p>
+            ))}
+          </div>
         ) : (
           <div className="text-[11px] text-amber-300 space-y-0.5">
             <p className="font-semibold">Da sistemare prima di inviarla a Garmin:</p>

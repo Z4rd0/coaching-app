@@ -78,6 +78,50 @@ export async function adminActivateAthlete(
   await athleteAccessDoc(athleteUid).set(access);
 }
 
+/**
+ * Delete an athlete profile. Firestore doesn't cascade deletes, so: out of
+ * every group, then the access doc, then the profile with logs and programs.
+ */
+export async function adminDeleteAthlete(coachId: string, athleteId: string): Promise<void> {
+  const athleteRef = athleteDoc(coachId, athleteId);
+  const athleteUid: string | undefined = (await athleteRef.get()).data()?.athleteUid;
+
+  // 1. Remove from groups (membership + leaderboard stats)
+  const groupsSnap = await db()
+    .collection(`coaches/${coachId}/groups`)
+    .where("memberIds", "array-contains", athleteId)
+    .get();
+  await Promise.all(
+    groupsSnap.docs.map((g) =>
+      g.ref.update({
+        memberIds: FieldValue.arrayRemove(athleteId),
+        ...(athleteUid
+          ? {
+              memberUids: FieldValue.arrayRemove(athleteUid),
+              [`stats.${athleteUid}`]: FieldValue.delete(),
+            }
+          : {}),
+      })
+    )
+  );
+
+  // 2. Drop the access doc (only if it still points to this coach/athlete)
+  if (athleteUid) {
+    const accessRef = db().doc(`athleteAccess/${athleteUid}`);
+    const accessSnap = await accessRef.get();
+    if (
+      accessSnap.exists &&
+      accessSnap.data()?.coachId === coachId &&
+      accessSnap.data()?.athleteId === athleteId
+    ) {
+      await accessRef.delete();
+    }
+  }
+
+  // 3. Recursive delete: athlete doc + logs + programs subcollections
+  await db().recursiveDelete(athleteRef);
+}
+
 // ─── Groups ───────────────────────────────────────────────────────────────────
 
 /**

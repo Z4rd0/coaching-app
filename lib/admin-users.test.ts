@@ -16,7 +16,19 @@ const doc = (path: string) => ({
   id: path.split("/").pop()!,
   get: async () => ({ exists: path in docs, id: path.split("/").pop()!, data: () => docs[path] }),
   set: async (d: Data) => { docs[path] = d; },
-  update: async (d: Data) => { Object.assign(docs[path], d); },
+  update: async (d: Data) => {
+    for (const [k, v] of Object.entries(d)) {
+      const kind = (v as { constructor?: { name?: string } })?.constructor?.name;
+      if (kind === "ArrayRemoveTransform" || kind === "ArrayUnionTransform") {
+        const list = (docs[path][k] as unknown[]) ?? [];
+        const els = (v as { elements: unknown[] }).elements;
+        docs[path][k] = kind === "ArrayRemoveTransform"
+          ? list.filter((x) => !els.includes(x))
+          : Array.from(new Set([...list, ...els]));
+      } else setIn(docs[path], k.split("."), v);
+    }
+  },
+  delete: async () => { delete docs[path]; },
   collection: (c: string) => collection(`${path}/${c}`),
 });
 type Ref = ReturnType<typeof doc>;
@@ -30,8 +42,8 @@ const collection = (c: string) => ({
   ...query(() => under(c)),
   doc: (id: string) => doc(`${c}/${id}`),
   limit: () => query(() => under(c)),
-  where: (f: string, _op: string, v: unknown) =>
-    query(() => under(c).filter((p) => (docs[p][f] as unknown[])?.includes(v))),
+  where: (f: string, op: string, v: unknown) =>
+    query(() => under(c).filter((p) => (op === "==" ? docs[p][f] === v : (docs[p][f] as unknown[])?.includes(v)))),
 });
 const db = {
   doc,
@@ -60,6 +72,7 @@ const authApi = {
   getUser: vi.fn(async (uid: string) => ({ uid, email: `${uid}@x.it` })),
   updateUser: vi.fn(),
   revokeRefreshTokens: vi.fn(),
+  deleteUser: vi.fn(),
   // The bearer token is the uid itself.
   verifyIdToken: async (t: string) => ({ uid: t, email: `${t}@x.it` }),
 };
@@ -69,7 +82,7 @@ vi.mock("@/lib/garmin", async (orig) => ({
   deleteGarminRegistration: vi.fn(),
 }));
 
-const { linkAccountToAthlete, removeCoachRole, setUserDisabled } = await import("@/lib/admin-users");
+const { deleteUser, linkAccountToAthlete, removeCoachRole, setUserDisabled } = await import("@/lib/admin-users");
 const { saveGarminConnection, GarminAccountInUseError } = await import("@/lib/garmin-tokens");
 const { POST: adminPost, GET: adminGet } = await import("@/app/api/admin/users/route");
 const { POST: join } = await import("@/app/api/join/route");
@@ -90,6 +103,7 @@ beforeEach(() => {
   vi.stubEnv("ADMIN_UIDS", "boss, second");
   authApi.updateUser.mockClear();
   authApi.revokeRefreshTokens.mockClear();
+  authApi.deleteUser.mockClear();
   // The real case: joined with a password, then Google made a second, coach account.
   docs = {
     "coaches/boss": { name: "Boss" },
@@ -144,6 +158,50 @@ describe("other actions", () => {
     await setUserDisabled("new", true);
     expect(authApi.updateUser).toHaveBeenCalledWith("new", { disabled: true });
     expect(authApi.revokeRefreshTokens).toHaveBeenCalledWith("new");
+  });
+});
+
+describe("deleteUser", () => {
+  it("erases an athlete everywhere, and only them", async () => {
+    Object.assign(docs, {
+      [`${PROFILE}/logs/l1`]: {},
+      [`${PROFILE}/programs/p1`]: {},
+      "coaches/boss/athletes/z": { athleteUid: "z" },
+      "coaches/boss/groups/g/feed/l1": { athleteUid: "old" },
+      "coaches/boss/groups/g/feed/l2": { athleteUid: "z" },
+      "coaches/boss/invites/i": { athleteId: "ath" },
+      "athleteStravaTokens/old": {},
+      "athleteGarminTokens/old": conn("G2"),
+      "garminUsers/G2": { uid: "old" },
+      "garminActivities/a": { garminUserId: "G2" },
+      "garminActivities/b": { garminUserId: "G1" },
+    });
+    await deleteUser("old", " Old@x.it ");
+    expect(Object.keys(docs).sort()).toEqual([
+      "athleteGarminTokens/new", "coaches/boss", "coaches/boss/athletes/z", "coaches/boss/groups/g",
+      "coaches/boss/groups/g/feed/l2", "coaches/boss/programs/p", "coaches/new",
+      "coaches/new/athletes/new/logs/garmin_1", "garminActivities/b", "garminUsers/G1",
+    ]);
+    expect(docs["coaches/boss/groups/g"]).toEqual({ memberIds: [], memberUids: ["z"], stats: {} });
+    expect(authApi.deleteUser).toHaveBeenCalledWith("old");
+  });
+
+  it("leaves a profile that now belongs to another account", async () => {
+    docs[PROFILE].athleteUid = "new";
+    await deleteUser("old", "old@x.it");
+    expect(docs[PROFILE]).toBeDefined();
+    expect(docs["athleteAccess/old"]).toBeUndefined();
+  });
+
+  it("refuses admins, coaches with data and a wrong confirmation, changing nothing", async () => {
+    docs["coaches/real"] = {};
+    docs["coaches/real/athletes/x"] = {};
+    const before = structuredClone(docs);
+    await expect(deleteUser("boss", "boss@x.it")).rejects.toThrow();
+    await expect(deleteUser("real", "real@x.it")).rejects.toThrow();
+    await expect(deleteUser("old", "new@x.it")).rejects.toThrow(/conferma/);
+    expect(docs).toEqual(before);
+    expect(authApi.deleteUser).not.toHaveBeenCalled();
   });
 });
 

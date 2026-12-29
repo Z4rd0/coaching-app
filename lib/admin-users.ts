@@ -5,7 +5,9 @@
 import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { getAdminAuth, getAdminDb } from "./firebase-admin";
 import { isAdminUid } from "./admin-auth";
+import { adminDeleteAthlete } from "./firestore-admin";
 import { disconnectGarmin } from "./garmin-disconnect";
+import { getGarminConnection } from "./garmin-tokens";
 import { isConsentActive, type GarminConsent } from "./garmin-consent";
 
 export interface AdminUser {
@@ -263,6 +265,54 @@ export async function linkAccountToAthlete(
   if (coachSnap.exists || logs.length) await db.recursiveDelete(db.doc(`coaches/${uid}`));
   if (replacedUid) await disconnectGarmin(replacedUid);
   return { movedLogs: logs.length, replacedUid };
+}
+
+/**
+ * Erase an account for good: training data, connected services, login.
+ * A coach with athletes, programs or groups is refused: other people's data
+ * hangs from it. The login goes last, so a failure half way can be retried.
+ * The Garmin consent record stays (withdrawn): it proves what was accepted.
+ */
+export async function deleteUser(uid: string, confirm: string): Promise<void> {
+  if (isAdminUid(uid)) throw new AdminActionError("Un admin non può essere eliminato da qui.");
+  const user = await getAdminAuth().getUser(uid).catch(() => null);
+  if (!user) throw new AdminActionError("Utente non trovato.", 404);
+  if (confirm.trim().toLowerCase() !== (user.email ?? uid).toLowerCase()) {
+    throw new AdminActionError("L'email di conferma non corrisponde.", 400);
+  }
+  const db = getAdminDb();
+  await assertEmptyCoach(uid);
+
+  const garminUserId = (await getGarminConnection(uid))?.garminUserId;
+  await disconnectGarmin(uid);
+  if (garminUserId) {
+    const pushes = await db.collection("garminActivities").where("garminUserId", "==", garminUserId).get();
+    await Promise.all(pushes.docs.map((d) => d.ref.delete()));
+  }
+
+  const access = (await db.doc(`athleteAccess/${uid}`).get()).data();
+  if (access) {
+    const { coachId, athleteId } = access as { coachId: string; athleteId: string };
+    const profile = (await db.doc(`coaches/${coachId}/athletes/${athleteId}`).get()).data();
+    // A profile since handed to another account is not this user's to erase.
+    if (profile?.athleteUid === uid) {
+      const groups = await db.collection(`coaches/${coachId}/groups`).get();
+      for (const g of groups.docs) {
+        const feed = await g.ref.collection("feed").where("athleteUid", "==", uid).get();
+        await Promise.all(feed.docs.map((d) => d.ref.delete()));
+      }
+      const invites = await db.collection(`coaches/${coachId}/invites`).where("athleteId", "==", athleteId).get();
+      await Promise.all(invites.docs.map((d) => d.ref.delete()));
+      await adminDeleteAthlete(coachId, athleteId);
+    }
+  }
+  await Promise.all(
+    [`athleteAccess/${uid}`, `athleteStravaTokens/${uid}`, `athleteTredictTokens/${uid}`, `importUsage/${uid}`].map((p) =>
+      db.doc(p).delete()
+    )
+  );
+  await db.recursiveDelete(db.doc(`coaches/${uid}`));
+  await getAdminAuth().deleteUser(uid);
 }
 
 /** Block or restore the login. Open sessions last until their token expires

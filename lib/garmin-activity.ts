@@ -206,6 +206,7 @@ interface Sample {
   timer?: number;
   hr?: number;
   cadence?: number;
+  elev?: number;
 }
 
 function parseSamples(v: unknown): Sample[] {
@@ -222,6 +223,7 @@ function parseSamples(v: unknown): Sample[] {
       hr: num(r.heartRate),
       // Each sport fills its own field.
       cadence: num(r.stepsPerMinute) ?? num(r.bikeCadenceInRPM) ?? num(r.swimCadenceInStrokesPerMinute),
+      elev: num(r.elevationInMeters),
     });
   }
   return out.sort((a, b) => a.t - b.t);
@@ -264,6 +266,87 @@ function weighted(samples: Sample[], key: "hr" | "cadence", from: number, to: nu
   return weight > 0 ? { avg: sum / weight, max: max! } : null;
 }
 
+/** Altitude is averaged over ± this many seconds… */
+const ELEVATION_SMOOTH_SEC = 10;
+/** …and a rise or fall smaller than this is sensor noise, not a hill. */
+const ELEVATION_MIN_CHANGE_M = 2;
+
+interface ElevationPoint {
+  t: number;
+  e: number;
+}
+
+/**
+ * The altitude profile without noise: smoothed, then reduced to its turning
+ * points, i.e. the highs and lows at least ELEVATION_MIN_CHANGE_M apart.
+ * Done on the whole activity, not lap by lap, so a hill spanning two laps is
+ * recognised and shared between them.
+ */
+function elevationProfile(samples: Sample[]): { smooth: ElevationPoint[]; turns: ElevationPoint[] } | null {
+  const pts = samples.flatMap((s) => (s.elev === undefined ? [] : [{ t: s.t, e: s.elev }]));
+  if (pts.length < 2) return null;
+
+  const smooth: ElevationPoint[] = [];
+  let lo = 0;
+  let hi = 0;
+  let sum = 0;
+  for (const p of pts) {
+    while (hi < pts.length && pts[hi].t <= p.t + ELEVATION_SMOOTH_SEC) sum += pts[hi++].e;
+    while (pts[lo].t < p.t - ELEVATION_SMOOTH_SEC) sum -= pts[lo++].e;
+    smooth.push({ t: p.t, e: sum / (hi - lo) });
+  }
+
+  const turns: ElevationPoint[] = [];
+  let min = smooth[0];
+  let max = smooth[0];
+  let dir = 0; // 1 climbing, -1 descending, 0 not known yet
+  for (const p of smooth) {
+    if (p.e > max.e) max = p;
+    if (p.e < min.e) min = p;
+    if (dir >= 0 && max.e - p.e >= ELEVATION_MIN_CHANGE_M) {
+      turns.push(max);
+      dir = -1;
+      min = p;
+    } else if (dir <= 0 && p.e - min.e >= ELEVATION_MIN_CHANGE_M) {
+      turns.push(min);
+      dir = 1;
+      max = p;
+    }
+  }
+  if (dir !== 0) turns.push(dir > 0 ? max : min);
+  return { smooth, turns };
+}
+
+/** Metres climbed and descended over [from, to]. */
+function elevationBetween(profile: NonNullable<ReturnType<typeof elevationProfile>>, from: number, to: number) {
+  const { smooth, turns } = profile;
+  const at = (t: number) => {
+    if (t <= smooth[0].t) return smooth[0].e;
+    let a = 0;
+    let b = smooth.length - 1;
+    if (t >= smooth[b].t) return smooth[b].e;
+    while (b - a > 1) {
+      const mid = (a + b) >> 1;
+      if (smooth[mid].t <= t) a = mid;
+      else b = mid;
+    }
+    const [p, q] = [smooth[a], smooth[b]];
+    return p.e + ((t - p.t) / (q.t - p.t)) * (q.e - p.e);
+  };
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i < turns.length; i++) {
+    const start = Math.max(from, turns[i - 1].t);
+    const stop = Math.min(to, turns[i].t);
+    if (stop <= start) continue;
+    const change = at(stop) - at(start);
+    // Against the slope of this stretch = noise below the threshold.
+    if (turns[i].e > turns[i - 1].e) gain += Math.max(0, change);
+    else loss += Math.max(0, -change);
+  }
+  return { gain, loss };
+}
+
 const paceFromSecPerKm = (sec: number) => {
   const total = Math.round(sec);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
@@ -288,6 +371,7 @@ export function lapsFromDetails(samplesRaw: unknown, lapsRaw: unknown): Lap[] {
   const hasTimer = samples.some((s) => s.timer !== undefined);
 
   const zero = hasTimer ? 0 : samples[0].t;
+  const elevation = elevationProfile(samples);
   const laps: Lap[] = [];
   for (let i = 0; i < starts.length; i++) {
     const from = starts[i];
@@ -313,6 +397,11 @@ export function lapsFromDetails(samplesRaw: unknown, lapsRaw: unknown): Lap[] {
     }
     const cad = weighted(samples, "cadence", from, to);
     if (cad) lap.avgCadence = Math.round(cad.avg);
+    if (elevation) {
+      const { gain, loss } = elevationBetween(elevation, from, to);
+      lap.elevationGainM = Math.round(gain);
+      lap.elevationLossM = Math.round(loss);
+    }
     laps.push(lap);
   }
   return laps.length >= 2 ? laps : [];
